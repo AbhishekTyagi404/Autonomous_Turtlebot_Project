@@ -16,6 +16,8 @@ turtlebot3_gazebo/
         task2.py           Task 2: navigation with moving trash cans
         task2_bonus.py     Task 2 bonus: RRT* local replanner
         task3.py           Task 3: search and localize the red, green, blue balls
+PROJECT_INSTRUCTIONS.md    course task rules, grading, deliverables + Piazza notes
+STATUS.md                  where each task stands, open problems, what to fix next
 BUG_LOG.txt                every bug, change, test and Gazebo result, with dates
 MD5SUMS.txt                checksums of the files in this snapshot
 ```
