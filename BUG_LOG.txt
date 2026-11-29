@@ -1,0 +1,1138 @@
+ME 597 FINAL PROJECT (TURTLEBOT, SIMULATION) BUG LOG
+=========================================================
+Student: Abhishek Tyagi (54)
+Workspace: ~/sim_ws_Fall2025 (ROS 2 Humble, Gazebo, TurtleBot3 Waffle, VMware VM)
+Only code and technical bugs are logged here. Setup and file copy issues are left out.
+Each entry has: date, task, symptom, cause, fix, status.
+Math, code, commands and log messages are written exactly as they appear.
+
+IDEA SOURCES
+* Veg: my own drone project (C++ visual SLAM: RGB-D tracking, IMU EKF fusion,
+  keyframes, g2o optimization, separate threads). Task 3 takes these ideas from
+  Veg, rewritten in Python for this project (no Veg code is copied):
+    pinhole camera model for the ball bearing      (Change 9)
+    depth to 3D idea, here camera bearing + LiDAR range   (Change 9)
+    EKF style fusion with separate camera and LiDAR noise (BallFilter, Change 9)
+    fusing sightings from many viewpoints, like keyframes  (Change 9)
+    separate threads for driving, LiDAR and camera  (Change 13)
+    scan to map alignment, the 2D version of icp_vo.cpp  (Bug 16, Bug 21)
+    IMU as a second sensor next to the main one (Veg fuses it in an EKF);
+      here it only checks tilt and jolts                   (Change 24)
+* Lab 3 (A*, path follower) and Lab 4 (ball detector, Kalman filter) of ME 597.
+
+
+=========================================================
+BUG 1: exploration stops early, "No reachable frontier (3/3)"
+=========================================================
+Date:    Nov 12, 2026
+Task:    Task 1
+Symptom: The robot mapped the bottom room and the corridor (50.6 m^2 in 224 s),
+         drove to the top of the corridor, then printed "No reachable frontier"
+         three times and "Exploration complete". The big room at the top was
+         still mostly unknown. RViz showed it only as thin, scattered LiDAR rays.
+         Clicking 2D Goal Pose or 2D Pose Estimate in RViz did nothing.
+Cause:   1) The planner only let the robot drive on cells already known to be
+            free. A room seen only as thin rays has no free area wide enough to
+            drive on, so every frontier there looked unreachable.
+         2) The scattered rays made many tiny frontier pieces. Each one was
+            below the minimum cluster size, so they were all ignored.
+         RViz goals do nothing in Task 1. task1.py does not listen to them, and
+         that is correct, as manual control is not allowed in Task 1.
+Fix:     task1.py:
+         1) Unknown cells can now be crossed at 3x cost (UNKNOWN_COST). The
+            LiDAR safety stop and replanning on every map update deal with walls
+            found there.
+         2) Frontier pieces closer than about 0.2 m are joined into one cluster
+            before they are sized (dilate, then connected components).
+         3) When no frontier is found, the robot does a full 360 deg spin
+            (in place of a 1.5 s turn) before it checks again.
+         Offline test: a corridor opening into a room seen only as rays. The old
+         version found no goal. The new version plans 1.85 m into the room.
+Status:  Fixed. Confirmed in Gazebo (run 3 in the results).
+
+
+=========================================================
+BUG 2: after the Bug 1 fix, no goal at all from the start
+=========================================================
+Date:    Nov 12, 2026
+Task:    Task 1
+Symptom: The robot spun three times, printed "No reachable frontier (1/3) ... (3/3)"
+         and "Exploration complete: 3.4 m^2 mapped in 24 s" without moving.
+Cause:   This came from the Bug 1 fix (joining nearby frontier pieces). The
+         LiDAR cannot see within 0.2 m of itself, so there is always a small
+         unknown patch under the robot. Joining merged that patch and the
+         scattered rays around it into one cluster centred on the robot. The
+         goal was the point closest to the cluster centre. That point was
+         always within 0.4 m of the robot, so it was rejected as "already there".
+         Reproduced offline: "plan ok: False".
+Fix:     task1.py:
+         1) The unknown patch within 0.35 m of the robot is ignored when looking
+            for frontiers.
+         2) Goals are no longer picked by cluster centre. Every reachable cell
+            next to a frontier gets a score:
+              score = path_length - 3.0 * unknown_fraction_within_1m
+            Goals closer than 0.6 m are used only as a last resort.
+         Offline tests: all 5 map cases find a goal. A full offline exploration
+         of the old house map (simulated LiDAR with 3.5 m range) mapped 90.9% of
+         the free space, drove 45.7 m (about 4 to 5 min) and never planned a path
+         through a wall.
+Status:  Fixed. Confirmed in Gazebo (run 3 in the results).
+
+
+=========================================================
+NOTE 3: navigator.launch.py gives AMCL the course map, not ours
+=========================================================
+Date:    Nov 12, 2026
+Task:    Task 2 (design note, not a bug in our code)
+Finding: navigator.launch.py always passes maps/sync_classroom_map.yaml to
+         map_server. The 'map' launch argument is declared but never used. So
+         AMCL localizes on the course's house map, and RViz shows that map.
+         The task2 node only starts with static_obstacles:=true.
+         The static obstacles are two trash cans at about (-3.75, 0.5) and
+         (6.0, -0.7) in the world frame.
+Decision: task2.py loads OUR map (maps/map.yaml, saved in Task 1) by itself for
+         planning, with get_package_share_directory (a relative path, as the
+         README asks). The course launch file is left as it is. Both maps use
+         the same frame (robot spawn = world origin), so the AMCL pose works
+         with our map.
+Offline test (course map in place of ours): 4 goals planned in 0.05 s or less
+         each. A trash can dropped on a path was detected, the path was flagged
+         as blocked, and the new path kept 0.57 m from the can centre. LiDAR hits
+         on mapped walls were not counted as new obstacles.
+
+
+=========================================================
+BUG 4: Task 2 says "A* found no path" for every goal, robot keeps backing up
+=========================================================
+Date:    Nov 12, 2026
+Task:    Task 2
+Symptom: For every goal: "A* found no path", then BACKUP, then PLAN, three times,
+         then "Giving up on this goal." In RViz the red LiDAR points around the
+         robot formed a box that did not line up with the room's walls.
+Cause:   1) The robot was mislocalized (wrong AMCL pose), so LiDAR hits on real
+            walls landed in open space on the map.
+         2) task2.py added those hits as new obstacles. These fake obstacles
+            closed off doorways, so A* found no path.
+         3) After each failure the robot backed up without looking, which made
+            the localization worse.
+Fix:     task2.py:
+         1) LiDAR obstacles are only added while AMCL is confident (position std
+            below 0.15 m, read from the /amcl_pose covariance).
+         2) If A* fails while LiDAR obstacles exist, they are cleared and A* runs
+            again.
+         3) A failed plan now waits 1 s and tries again. The robot no longer
+            reverses.
+         4) Failure messages print the robot pose, the goal and the AMCL std.
+         Offline test: a ring of fake obstacles sealed off the goal. The first A*
+         failed, the obstacles were cleared, and the second A* found the 11.9 m
+         path.
+         Check before sending goals: the red LiDAR points must line up with the
+         map walls. If they do not, use 2D Pose Estimate.
+Status:  Fixed. Confirmed in Gazebo (see the results).
+
+
+=========================================================
+BUG 5: Task 2 robot drives into the trash can again and again
+=========================================================
+Date:    Nov 12, 2026
+Task:    Task 2
+Symptom: Goal across the house. The robot drove up the corridor, stopped at the
+         trash can ("Front blocked, backing up and replanning"), backed up, and
+         planned the SAME path ("154 points, 8.4 m") every time. It never ended.
+Cause:   The can never got into the obstacle layer:
+         1) Obstacles were only added while AMCL std < 0.15 m. In simulation AMCL
+            often reports more than that even when the pose is right.
+         2) Hits within 0.15 m of a mapped wall were treated as the wall, and the
+            can stands near walls.
+         Offline testing showed a second problem. With a can in a narrow passage,
+         the normal clearances (0.22 m from walls + 0.32 m from the can) left no
+         path. The Bug 4 fallback then cleared every obstacle and planned straight
+         through the can again, which made the same loop.
+Fix:     task2.py:
+         1) The AMCL check now allows std < 0.35 m, and the wall gap is 0.10 m.
+         2) When the front stays blocked for 2 s, the LiDAR points within 0.8 m in
+            front are FORCED into the obstacle layer (no check), so the next plan
+            has to go around them.
+         3) If there is no path, A* tries tight clearances (0.21 m from obstacles,
+            0.17 m from walls; the Lab 3 hardware run used 0.18 m). If that fails
+            too, it forgets only obstacles not seen in the last 10 s (never the
+            one just seen) and tries once more.
+         4) Every plan logs the obstacle cell count and the AMCL std.
+         Offline tests: 0.9 m and 1.0 m corridors with a 0.4 m can against one
+         wall (a gap of 0.5 to 0.6 m). A path was found, 0.28 m from the can
+         surface and at least 0.22 m from the walls. With the can in the middle
+         (gaps of 0.25 to 0.3 m, narrower than the 0.31 m robot) there was
+         correctly no path.
+Status:  Fixed. Confirmed in Gazebo (see the results).
+
+
+=========================================================
+BUG 6: Task 1 spends about 40 s spinning at the end
+=========================================================
+Date:    Nov 19, 2026
+Task:    Task 1
+Symptom: Run 4 finished the map, then kept spinning in place: "Clearing
+         blacklist and retrying once", SPIN, "No reachable frontier (1/3)",
+         SPIN, "(2/3)", SPIN, "(3/3)". About 40 s of sim time with no new map.
+         Recording was stopped during the spins.
+Cause:   The ending did a slow full spin (0.8 rad/s) after every failed check,
+         three times. Only after the third check did it clear the blacklist,
+         and then it started three more slow spins.
+Fix:     task1.py:
+         1) First failed check: clear the blacklist and plan again at once,
+            with no spin.
+         2) Second failed check: one fast full spin (SPIN_SPEED = 1.5 rad/s,
+            about 4 s).
+         3) Third failed check: Exploration complete.
+         The start spin uses the faster speed as well.
+         Offline test of the ending: done in 4.6 s with a blacklist, 8.9 s
+         without one (before: about 40 s). Frontier search and driving are
+         unchanged.
+Status:  Fixed. Confirmed in Gazebo (run 5 in the results).
+
+
+=========================================================
+CHANGE 7: Task 1 sped up for the 10 minute total limit
+=========================================================
+Date:    Nov 20, 2026
+Task:    Task 1
+Reason:  Piazza @54: 10 minutes of sim time IN TOTAL for the house and the
+         unknown bonus world. House runs took 320 to 351 s, leaving too little
+         for the bonus world.
+Change:  task1.py:
+         1) MAX_TIME 600 s to 280 s, so each world gets about half.
+         2) MAX_LIN 0.22 to 0.26 m/s (Waffle maximum), MAX_ANG 1.2 to 1.6 rad/s.
+         3) New replan_on_the_move(): when a goal is reached or the map shows
+            the goal is explored, the next goal is picked without stopping.
+            Before, every switch went through PLAN, which sent zero speed.
+         4) The follower slows a little less near a goal.
+         Offline tests: after reaching a goal the robot stays in FOLLOW and
+         keeps sending 0.26 m/s; the ending still takes 4.6 to 8.9 s; a full
+         offline exploration of the course house map reaches 100% coverage.
+Status:  House confirmed in Gazebo (Nov 26: 98.1 m^2 in 277 s, stopped by the
+         280 s limit). The course bonus launch loads the same house (Bug 20 note);
+         the real unknown world is only given at grading.
+
+
+=========================================================
+CHANGE 9: Task 3 written (ball search and localization)
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 3
+Setup facts (from the course files):
+         Balls: red_object, green_object, blue_object, radius 0.15 m, colours
+         Gazebo/Red, Gazebo/Green, Gazebo/Blue. spawn_objects.py sets only x, y,
+         so the model sits at z = 0 and the ball centre is about 0.04 m high.
+         Decoy: cricket_ball, Gazebo/Orange, radius 0.25 m (static_obstacles_task3).
+         Camera: RGB only, 1920 x 1080, HFOV 1.02974 rad, camera_rgb_frame at
+         (0.069, -0.047, 0.117) from base_footprint. LiDAR at about 0.13 m height
+         cuts the balls at a radius of about 0.12 m.
+         task3 starts with: ros2 launch turtlebot3_gazebo navigator.launch.py spawn_objects:=true
+Design (ideas from my drone project Veg and the Lab 4 tracker):
+         1) Search: map known, so a greedy next best view tour is planned at the
+            start (most unseen floor per second of driving + spinning, line of
+            sight to 4 m). The robot spins once at each viewpoint.
+         2) Detection: HSV bands per colour (red only H 0 to 6 and 174 to 180 with
+            S >= 200, so orange and dull brick red are out) plus shape checks.
+         3) Bearing: pinhole model with the camera pose AT THE IMAGE TIMESTAMP.
+         4) Range: LiDAR hits along the bearing from the scan closest in time,
+            circle fit for the centre; ball size in the image as fallback and
+            cross check (must agree within max(0.6 m, 35%)).
+         5) Fusion: one Kalman filter per colour (static ball), chi square gate,
+            reset after 4 rejected sightings in a row.
+         6) Published on /red_pos, /green_pos, /blue_pos once confirmed
+            (3 sightings, 1 with LiDAR, std < 0.10 m). A ball seen only by the
+            camera gets a closer look (1.3 m) before the tour continues.
+         7) Driving: A*, LiDAR obstacle layer, follower and safety copied from
+            task2.py (each task file must stand alone).
+Offline tests:
+         Detector on synthetic images: bearings exact, range from size within
+         4 to 6%; orange decoy and brick wall never taken as a ball.
+         Measurement with simulated LiDAR: mean error 1.8 cm, max 4.8 cm over 50
+         trials; 5 fused sightings 3 mm from the truth.
+         Full search simulation on the course house map, 6 random ball layouts:
+         all found and confirmed every time, errors 0.3 to 1.6 cm, 11 to 179 s.
+         The course map's bottom left room is sealed by noise pixels at its door,
+         so the course script layout (red at (-5, -3)) could not be tested
+         offline; our own Task 1 map has that door open.
+Status:  Confirmed in Gazebo (Nov 26 run 4: all three balls found in 261.6 s).
+
+
+=========================================================
+BUG 10: Task 2 with moving cans: endless replanning, then "Giving up"
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 2
+Symptom: With dynamic_obstacles.py running, goal (-4.55, -4.32) from about
+         (5.25, 1.15), in the lane of obstacle1 (x = 5.0). "Obstacle on the path,
+         replanning" fired about 0.3 s after every new plan, the robot barely
+         moved (5.25 -> 5.28), A* only found 18 m detours with tight clearance,
+         210 to 225 obstacle cells stayed in the layer, and in the end every plan
+         failed: "Giving up on this goal."
+Cause:   1) Obstacle cells were only forgotten after 10 to 30 s, so the moving
+            can left a trail of old cells that closed the corridor.
+         2) Every change in the layer triggered a replan, and every replan went
+            through PLAN, which stops the robot.
+         3) No option to wait for a can to pass; only detours.
+Fix:     task2.py:
+         1) clear_rays(): cells that a LiDAR beam passes straight through are
+            erased (beams with no hit clear up to OBST_RANGE).
+         2) Replans happen on the move (no stop), at most once per second,
+            unless the block is closer than 1.0 m.
+         3) New YIELD state: if the block is within 2 m and the new path is
+            longer than 1.5x the old one + 2 m, the robot stops and waits up to
+            4 s; when the old path is clear again it continues on it.
+         4) Before giving up, all LiDAR obstacles are cleared once and planning
+            is tried again.
+         Offline tests: can moving across the lane at 0.35 m/s for 20 s, scans at
+         5 Hz: old code kept 239 cells for good, new code ends with 2. Logic test:
+         long detour -> YIELD; can gone -> back on the old path; short detour ->
+         keeps driving with no stop.
+Status:  Fixed. Confirmed in Gazebo (Nov 26 run 2: both lanes crossed). Later
+         replaced in part by the moving can handling of Bug 23.
+
+
+=========================================================
+BUG 11: Task 3 first Gazebo run: replan loop, then "No path" to every viewpoint
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 3
+Symptom: "GO -> PLAN" every 0.3 to 0.4 s, then "No path to (x, y), skipping it."
+         for every viewpoint of two tours (over 20 in about 30 s), then
+         "Search tour finished without finding all balls." and DONE.
+         No ball lines in the part of the log we saw.
+Cause:   1) task3.py was built from the task2.py code BEFORE the Bug 10 fix:
+            every change in the obstacle layer stopped the robot and replanned.
+         2) Old obstacle cells (no clearing) most likely boxed the robot in, and
+            task3.py had no "clear and retry" step, so it skipped every target.
+Fix:     task3.py:
+         1) Planner code replaced with the Bug 10 version (clear_rays,
+            blocked_ahead); LiDAR beams erase cells they pass through.
+         2) Replans on the move, at most once per second unless the block is
+            closer than 1.0 m.
+         3) No path to a target: clear all LiDAR obstacles once and retry before
+            skipping it; after 3 skips in a row, back up and try again.
+         4) Every 5 s a "Perception:" line shows images received, detections per
+            colour and the current estimate of each ball.
+         Offline: search simulation (3 layouts) and measurement tests still pass.
+Status:  Fixed. Confirmed in Gazebo (later Task 3 runs plan and drive normally).
+
+
+=========================================================
+CHANGE 12: Task 2 and Task 3 sped up for the 20 minute total limit
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 2, Task 3
+Reason:  README: all 3 tasks (RRT* not counted) must run in 20 min in total.
+         Task 1 takes up to 10 min (both worlds), which leaves about 10 min for
+         Task 2 and Task 3 together. Task 2 goals took 58 to 70 s each.
+Change:  task2.py and task3.py:
+         1) MAX_LIN 0.24 to 0.26 m/s in task2.py (Waffle maximum; task3.py
+            already 0.26).
+         2) MAX_ANG 1.5 to 1.8 rad/s (Waffle maximum 1.82).
+         3) Follower speed MAX_LIN x cos(error) in place of cos(error)^2, so it
+            slows less in gentle turns (about 15% faster at 30 deg).
+         Replans no longer stop the robot (Bug 10, Bug 11).
+         Offline: lint clean; Task 2 yield and replan logic test still passes.
+Status:  Confirmed in Gazebo (Task 2 goals 55 to 70 s with static cans).
+
+
+=========================================================
+CHANGE 13: Task 3 uses separate threads (idea from my drone project Veg)
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 3
+Reason:  Image processing (full HD frame, shrunk to 640 px) ran in the same
+         thread as the 10 Hz driving loop and the LiDAR safety stop, so both
+         waited while an image was processed. Veg (my drone SLAM) runs
+         tracking, local mapping and visualization in their own std::thread for
+         the same reason.
+Change:  task3.py:
+         1) Three callback groups: driving (timer, /amcl_pose), LiDAR (/scan)
+            and camera (/camera/image_raw, perception timer).
+         2) MultiThreadedExecutor with 3 threads in main().
+         3) A threading.Lock guards the planner's obstacle layer (scan updates,
+            planning, forced obstacles, clearing).
+         Checked in Veg as well: EkfFusion (separate camera and LiDAR
+         noise) is the same idea as BallFilter; pc_queue (drop frames when
+         full) matches keeping only the newest image. g2o, Pangolin and the
+         covisibility graph are for 3D visual SLAM and are not used.
+         Offline: search simulation and measurement tests still pass.
+Status:  Confirmed in Gazebo (later Task 3 runs; see Bug 19 for the TF issue
+         found on the loaded VM).
+
+
+=========================================================
+BUG 14: Task 3 in Gazebo: few images, red ball hidden behind the cricket ball
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 3
+Symptom: Perception works: blue at (6.89, -0.73) from 5 sightings, 2 with LiDAR,
+         std 0.04 (course script: (7.0, -0.7)); red seen once at (-4.95, -3.15),
+         camera only (script: (-5.0, -3.0)); green not seen yet. But only about
+         0.6 to 1.2 images per second were processed, and the robot then turned
+         very slowly next to the red ball and did not move on for over a minute.
+         In Gazebo the robot, the orange cricket ball and the red ball were in
+         a line.
+Cause:   1) Full HD images (6 MB, 30 per second) kept the single threaded node
+            busy, so the driving loop ran rarely (fixed by Change 13 threads).
+         2) The spin speed was fixed at 1.0 rad/s: with about one image per
+            second, there were gaps between images.
+         3) LOOK waited a fixed 1 s, often with no new image at all.
+         4) The LiDAR beam hit the cricket ball in front of the red ball, so the
+            red ball never got a LiDAR fix from that spot. Offline, a variant that
+            picked the LiDAR group nearest the camera range gave WRONG fixes
+            (0.72 m off, locked onto the orange ball), so it was not kept.
+Fix:     task3.py:
+         1) Spin speed follows the measured image rate: at least two images per
+            camera width (59 deg), between 0.3 and 1.0 rad/s.
+         2) LOOK waits for 3 new images (or 12 s).
+         3) LiDAR is trusted only when the ball is the FIRST object along the
+            ray, and ranges must agree within max(0.4 m, 25%).
+         4) approach_spot(): the closer look goes to a free spot 1.3 m (or 0.9 m)
+            from the ball with a clear line of sight (no wall, no LiDAR
+            obstacle such as the cricket ball), up to 2 tries from directions
+            60 deg or more apart.
+         Offline: hidden red ball gives no LiDAR fix (camera only, 0.29 m mean,
+         not confirmed); clear view still 1.6 cm; approach spot went around a
+         cricket ball (225 deg), second try from 135 deg; search simulation
+         still finds all three balls (145 to 176 s).
+Status:  Fixed. Confirmed in Gazebo (Bug 15 to 18 runs).
+
+
+=========================================================
+BUG 15: Task 3 red ball never confirmed: closer look ended at once
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 3
+Symptom: Blue confirmed at (6.81, -0.75) after 82 s and green at (7.82, -4.97)
+         after 153 s (later moved to (7.88, -4.64)). Red: 25 detections but only
+         2 to 3 filter updates, camera-only estimates about 1 m off ((-5.93, -2.30),
+         later (-5.19, -3.80); script (-5.0, -3.0)). "GO -> LOOK" then
+         "LOOK -> NEXT" 0.2 s later; after 2 closer looks no more were tried.
+Cause:   1) LOOK counted "3 new images" from a counter reset only while turning.
+            Arriving already facing the ball left the counter stale, so LOOK
+            ended before any new image.
+         2) LOOK faced the estimate exactly; with a 1 m error the real ball can
+            sit at the edge of the 59 deg view.
+         3) Only 2 closer looks per ball, never renewed when the estimate moved.
+         4) Sightings with a camera range over 7 m were dropped; a partly hidden
+            ball looks small, so its range reads long.
+Fix:     task3.py:
+         1) The LOOK counter is reset when LOOK starts and at each new heading.
+         2) LOOK visits 3 headings: at the ball, 0.45 rad left and right, waiting
+            for 2 new images at each (or 20 s in total).
+         3) Up to 4 closer looks per ball; a new one is allowed whenever the
+            estimate moved more than 0.5 m since the last one.
+         4) Camera range limit raised from 7 m to 10 m (camera only sightings
+            have large noise, so they mostly fix the bearing).
+         Offline: LOOK with 1 image/s visits all 3 headings in 7.2 s; search
+         simulation and occlusion tests still pass.
+Status:  Fixed. Confirmed in Gazebo (red confirmed, see Bug 16 run).
+Open:    Blue and green both read about 0.19 m low in x against the spawn
+         script. Answered in Bug 16: the AMCL pose was off, not the map.
+
+
+=========================================================
+BUG 16: Task 3 balls 0.1 to 0.4 m off, and a 2 minute closer look loop
+=========================================================
+Date:    Nov 22, 2026
+Task:    Task 3
+Symptom: Gazebo run: all three balls found in 304.8 s (sim time).
+           red    (-4.91, -2.94)  true (-5.0, -3.0)   off 0.11 m
+           blue   (6.79, -0.80)   true (7.0, -0.7)    off 0.23 m
+           green  (7.87, -4.65)   true (8.0, -5.0)    off 0.37 m
+         Blue was first seen only by the camera at (9.45, -0.54). Then
+         "Closer look at the blue ball from (8.24, -0.05)" came 4 times in a
+         row, about 125 s, with no new blue detection at all.
+Measured: robot standing still next to the red ball:
+           gz model -m waffle -i      (-4.231, -1.977)
+           /amcl_pose                 (-4.161, -1.904)
+         AMCL was 0.10 m off, the same size and direction as the red ball
+         error (0.09, 0.06). The /amcl_pose covariance gave a std of 0.23 m in x
+         and 0.26 m in y.
+         Course map against the Gazebo walls (house_closed.world, offline
+         registration): scale 1.007, shift (-0.03, -0.04) m. So the map that
+         AMCL uses lines up with the world within about 5 cm.
+Cause:   1) The ball position is camera pose + measured range, so every AMCL
+            error goes straight into the ball. The course AMCL settings
+            (60 beams, sigma_hit 0.2, update after 0.25 m or 0.2 rad) leave the
+            pose 0.1 to 0.3 m off, most in long rooms like the green one.
+         2) Blue loop: the camera range was 2.5 m too long (the ball was partly
+            hidden, so it looked small) and the LiDAR fix was thrown out as the
+            two ranges disagreed. The estimate (9.45, -0.54) sat at the east
+            wall, so approach_spot() found no free spot. The fallback spot was
+            where the robot already stood and was never counted as a tried
+            direction, so the same closer look ran until MAX_APPROACHES. Each
+            LOOK faced east; the real ball was behind the robot.
+         3) BALL_SLICE_R 0.12 was wrong: Gazebo shows the balls at z = 0.11, so
+            the LiDAR (z 0.13) cuts them at a radius of about 0.15 m.
+Fix:     task3.py:
+         1) ScanMatcher (2D version of the ICP odometry in Veg icp_vo.cpp): every
+            LiDAR scan is aligned to sync_classroom_map (the map AMCL uses) with
+            Gauss Newton on a distance field of the walls (no point pairing).
+            The correction is kept only if it is under 0.40 m and 8 deg and at
+            least 45% of the beams end within 5 cm of a wall. Ball sightings use
+            the corrected camera pose and the corrected LiDAR points. Driving
+            still uses the AMCL pose.
+         2) A clean ball shaped LiDAR fit (circle radius 0.10 to 0.20 m, rms
+            under 1.5 cm) is trusted even when the camera range is longer, as a
+            partly hidden ball only ever reads too far.
+         3) A camera only range can not go past the first mapped wall on the ray.
+         4) A closer look that sees no new detection of that colour drops the
+            estimate; the fallback spot counts as a tried direction.
+            MAX_APPROACHES 4 to 5.
+         5) BALL_SLICE_R 0.12 to 0.15.
+         6) The "Perception:" line shows how many scans were matched and the
+            last correction size.
+         Offline tests:
+           scan matcher, 40 random poses on the course map, start error 0.19 m:
+             33 accepted, error after median 0.028 m, 90% 0.047 m, 1 ms a scan
+           ball 2.0 m away, camera says 3.2 m: LiDAR used, 4 mm off
+           ball 2.5 m away, camera says 6.0 m: LiDAR used, 6 mm off
+           flat wall at 2 m: not taken as a ball
+           LOOK with no new detection: estimate dropped after 7.2 s
+           search simulation, 6 random layouts: all found (10 to 176 s)
+Status:  Scan matching and blue fixed. Confirmed in Gazebo (Nov 26 run: scan
+         match 1379/1552, blue 0.04 m off). Green and red: see Bug 17.
+Note:    The course map has a 1.007 scale against the world (about 5 cm at
+         x = 8). That is left alone: our code only knows the map, not the world.
+
+
+=========================================================
+BUG 17: Task 3 green pulled onto a table leg; red closer look stuck at the cricket ball
+=========================================================
+Date:    Nov 26, 2026
+Task:    Task 3
+Symptom: Gazebo run of the Bug 16 fix. Scan matching works: "scan match
+         1379/1552 (last shift 0.03 m)", blue (6.96, -0.69) n=8 lidar=5, only
+         0.04 m off.
+         Green (7.90, -4.69) n=14 lidar=14 std=0.01: very sure of itself, but
+         0.32 m off (true (8.0, -5.0)).
+         Red (-5.12, -3.70) n=4 lidar=0 std=0.40 (true (-5.0, -3.0)). The robot
+         went for a closer look twice, stopped right in front of the orange
+         cricket ball both times and never confirmed red.
+Cause:   1) Green: the course map has two table legs at about (7.72, -4.54),
+            0.5 m from the green ball. From some spots the leg stands first on
+            the camera ray, within the 0.25 m search width. Its LiDAR hits were
+            taken as the ball surface and the range still agreed with the
+            camera, so every sighting was pulled toward the leg.
+         2) Red: the cricket ball is at (-4.95, -2.0), 1 m in front of red at
+            (-5.0, -3.0), on the line the robot drives down. Seen past the
+            cricket ball, red reads too far (camera only, 0.7 m off along the
+            line of sight). approach_spot() took the free spot NEAREST the
+            robot, which looks along the same line again (20 deg off the first
+            view) and sits right next to the cricket ball. A view from the same
+            side can not fix an error along the line of sight.
+Fix:     task3.py:
+         1) LiDAR hits within 7 cm of anything in the course map (walls, table
+            legs) are removed before the ball is searched along the ray
+            (STATIC_GAP, using the scan matcher's distance field). The search
+            width is 0.22 m (ball radius 0.15 + margin).
+         2) approach_spot() reads the ball's covariance. When it is long and
+            thin (camera only), spots looking ACROSS that long axis cost up to
+            3 m less than spots looking along it, and spots that can not see
+            both ends of the likely segment (1.5 std each way) cost 1 m more.
+            From the side, the new bearing crosses the old one at the ball
+            (triangulation), and the LiDAR gets a clear shot.
+         Offline tests:
+           table leg in front of green: old estimate 0.22 m off, new 0.01 m
+           red case on the course map: old spot (-4.62, -2.50) looking at
+             -112 deg (first view -92 deg); new spot (-3.82, -3.70) looking at
+             180 deg, across the first view, well clear of the cricket ball
+           search simulation 6 layouts, measurement, occlusion, LOOK and scan
+             matcher tests: all still pass
+Status:  Green fixed. Confirmed in Gazebo (Nov 26 run 2: (7.87, -5.00), 0.13 m
+         off, was 0.32). Red: see Bug 18.
+
+
+=========================================================
+BUG 18: Task 3 search goes back and forth, skips the red alley, chases a fake red
+=========================================================
+Date:    Nov 26, 2026
+Task:    Task 3
+Symptom: Gazebo run of the Bug 17 fix. Blue (6.98, -0.68) and green
+         (7.87, -5.00) good. Red not found after about 12 min (wall clock):
+         1) The robot drove to the door of the alley with the red and orange
+            balls, spun there and left without going in.
+         2) After the first tour it went back to the top right (green) room a
+            second time and searched it again.
+         3) One red blob gave "red (4.19, 3.31) n=1 lidar=0 std=0.05". The robot
+            went for a closer look (about 75 s), saw nothing and dropped it.
+Cause:   1) The tour is planned once from the map. From the alley door the map
+            says the whole alley is in view, but the cricket ball (not in the
+            map) hides the red ball behind it. The planner thought that floor
+            was seen.
+         2) The second tour was planned from scratch over the WHOLE house, so
+            rooms already searched were visited again.
+         3) Bug 16 fix 3 pulled the camera range in to the first wall on the
+            ray. For a red patch close to a wall it became tiny (0.3 m), and the
+            camera noise scales with range, so a fake blob got std 0.05.
+Fix:     task3.py:
+         1) ViewGrid: after every full spin, the floor really in view is marked
+            as seen. LiDAR obstacles (the cricket ball) block the view like walls.
+         2) If less than 70% of the floor a viewpoint should have shown was
+            really seen, the tour is planned again at once (REPLAN_HIDDEN), so
+            the hidden part is visited while the robot is close. Later tours
+            only cover floor not seen yet and never start with a spin within
+            0.6 m of the last one. Up to 6 tours (MAX_TOUR_PASSES).
+         3) A viewpoint whose floor was already 85% seen on the way is skipped
+            (SKIP_SEEN).
+         4) If the first wall on the ray is closer than half the camera range,
+            the blob is a colour patch on the wall and is thrown away.
+         5) A closer look needs at least 2 sightings of that colour (one blob
+            can be noise; the tour may see it again).
+         Tried and dropped: ordering the viewpoints as a shortest route
+         (nearest neighbour + 2-opt). Total route shorter, but balls were found
+         later on average (8 layouts: 155 to 251 s against 80 to 168 s).
+         Offline tests:
+           alley door view with the cricket ball: "Part of the floor planned
+             from here is hidden: replanning the tour."; first new viewpoint
+             (-4.33, -2.74) sees the red ball's floor
+           search simulation, 8 random layouts: old 88 to 176 s, new 80 to 168 s;
+             never slower, 30% faster on 2 layouts (revisits removed)
+           measurement, occlusion, LOOK, scan matcher, side view and table leg
+             tests: all still pass
+Status:  Fixed. Confirmed in Gazebo (Nov 26 run 4: the robot drove into the
+         alley past the cricket ball and confirmed red).
+
+
+=========================================================
+BUG 19: Task 3 robot drives around one room for minutes, LiDAR count frozen
+=========================================================
+Date:    Nov 26, 2026
+Task:    Task 3
+Symptom: First Gazebo run of the Bug 18 fix. The robot kept driving around the
+         top left room. In every "Perception:" line the scan count stayed at
+         "scan match 263/368" while images went from 839 to 990; blue stayed at
+         n=1 with 97 detections. RViz printed "Message Filter dropping message:
+         frame 'base_scan' ... the queue is full" again and again. Gazebo RTF
+         about 0.5, GUI at 1.6 FPS. An earlier run the same night stopped at
+         "scan match 14/80" the same way.
+Cause:   AMCL's map -> odom transform stopped coming (AMCL fell behind on the
+         loaded VM: its own log had shown "the timestamp on the message is
+         earlier than all the data in the transform cache"). With no map frame:
+         1) every TF lookup into 'map' failed, so scan_cb() returned before
+            counting the scan, and no sighting got a LiDAR fix;
+         2) pose() returned None, and timer_cb() just returned WITHOUT sending a
+            stop. Gazebo's drive plugin keeps the last /cmd_vel, so the robot
+            kept driving on its last command: the "wandering".
+         The Bug 18 planner was checked as a cause: a full tour plan takes
+         0.07 s, so it is not what loads the CPU.
+Fix:     task3.py:
+         1) No map pose at all: send zero speed and warn every 5 s ("No map pose
+            from AMCL ...: stopped, waiting.").
+         2) The last good AMCL map -> odom is kept. When it is missing or more
+            than 2 s old, map poses come from odometry (odom -> base) plus that
+            last map -> odom, with a warning "driving on odometry for now".
+            The scan matcher keeps correcting the ball sightings meanwhile.
+            "AMCL map -> odom is back." when it returns.
+         3) grid_dijkstra() now runs in scipy (sparse graph, compiled code)
+            instead of a Python loop. Same distances (checked cell by cell).
+         Offline tests:
+           AMCL silent from t = 8 s: pose follows the true path through
+             t = 20 s on odometry (old code: None, robot kept old command)
+           search simulation, LOOK, measurement, scan matcher, side view,
+             table leg and hidden floor tests: all still pass
+Status:  Fixed. Confirmed in Gazebo (Nov 26 run 4): the first map pose was
+         missing at start ("stopped, waiting"), and at 1316 s sim time AMCL
+         went quiet again ("map -> odom is 2.1 s old: driving on odometry for
+         now"). The robot kept going on odometry and confirmed red in that mode.
+         Scan count kept rising (1634/1767 at the end).
+
+
+=========================================================
+BUG 20: Task 1 end game wastes 25 to 45 s on scrap frontiers
+=========================================================
+Date:    Nov 26, 2026
+Task:    Task 1
+Symptom: Two house runs of the 280 s version, both stopped by "Time limit
+         reached." at 98.1 and 98.4 m^2 (the whole house):
+         1) Run 7: 199 to 224 s back and forth between (7.56, 3.38) and
+            (8.56, 3.58), frontiers of 5 to 6 cells, one meter apart.
+         2) Run 8: 233 to 257 s a 9.3 m drive to (4.17, -0.55) for 16 cells
+            (+0.4 m^2), then 272 to 279 s goals switching between (8.27, 3.25)
+            (4 cells, 10.1 m away) and (1.87, -0.65) (8 cells).
+         Both runs had the house done by about 230 s.
+Cause:   1) The goal score is path length minus unknown space nearby; frontier
+            size is not in it. A 4 cell scrap at a wall corner scores like a
+            real opening, however far it is.
+         2) Every replan picks the best goal again from scratch. Two goals with
+            almost the same score win in turn, so the robot turns back and forth.
+Fix:     task1.py:
+         1) Scrap frontiers (under 12 cells, SMALL_FRONTIER) more than 4 m of
+            path away (SMALL_MAX_PATH) are skipped. With only those left the run
+            ends through the normal "No reachable frontier" checks.
+         2) Goals within 0.5 m of the current goal get 1 m off their score
+            (STICK_BONUS), so the robot only switches for a clearly better one.
+         3) MAX_ANG 1.6 to 1.8 rad/s (Waffle maximum 1.82): faster turns at
+            corners. MAX_LIN stays 0.26 m/s, the Waffle maximum; the follower is
+            already at full speed on straight paths.
+         Tried and dropped: a 3 m penalty on all scraps (visit them last). Offline
+         it drove 65.8 m against 45.7 m, as scraps left behind meant going back.
+         Offline tests: exploration simulation on the house map, 90.9% coverage
+         with 45.7 m driven (same as before); ending test and corridor tests
+         still pass. The back and forth itself does not happen in the offline
+         simulation (the simulated robot always reaches its goal), so 2) is
+         confirmed in Gazebo run 9.
+Note:    The course bonus launch (turtlebot3_bonus_world.launch.py) loads the
+         same house_closed.world; worlds/Bonus is empty. The unknown world
+         comes at grading, so run 8 (bonus:=true) was a second house run.
+Status:  Fixed. Confirmed in Gazebo (run 9): "Exploration complete: 98.9 m^2
+         mapped in 259 s", the best coverage so far, ending by itself 21 s before
+         the limit (one fast spin, 6 s).
+
+
+=========================================================
+BUG 21: Task 2 robot lost (AMCL std 1.0 m) near the moving can, then "Giving up"
+=========================================================
+Date:    Nov 26, 2026
+Task:    Task 2
+Symptom: Run with dynamic_obstacles.py. Goal 1, top right room (8.04, -5.64):
+         "Goal reached at (8.03, -5.55) in 55.2 s". Goal 2, (-3.33, -4.60), 25 m
+         away: replans past the moving cans, then near x = 4 the AMCL std went
+         from 0.2 to 1.00 m. "Front blocked: marked 96 LiDAR points ahead as an
+         obstacle (AMCL std 1.00 m)" three times, "A* found no path: robot
+         (3.57, -0.11)", tight clearance, forget old obstacles, clear all, one
+         more block, "Giving up on this goal." RViz: the AMCL particle cloud
+         spread over about 2 m, LiDAR points off the walls; in Gazebo the
+         robot was at a different place than in RViz.
+Cause:   1) AMCL lost the robot (most likely when the moving can at x = 5 hit
+            it: dynamic_obstacles.py moves the cans with set_entity_state, so
+            a can can shove the robot and the wheel odometry does not see it).
+         2) With the wrong pose, a real wall looked like open floor. "Front
+            blocked" then forced its LiDAR points into the obstacle layer at the
+            wrong place, which closed the corridor on the map. Nothing in
+            task2.py tried to fix the pose itself.
+Fix:     task2.py:
+         1) ScanMatcher (same idea as Task 3, Bug 16): scores a pose by the share
+            of LiDAR beams that end on a wall of sync_classroom_map (the map AMCL
+            uses), then polishes the best one with Gauss Newton.
+         2) While AMCL is sure (std < 0.25 m) its map -> odom is remembered.
+            When AMCL std stays above 0.45 m for 1 s, the robot stops and searches
+            +-1.5 m and +-30 deg around two guesses: AMCL's pose, and odometry
+            from the last good fix. Rooms repeat, so a fit loses 0.10 of score
+            per metre away from the odometry guess.
+         3) A fit with at least 60% of beams on walls, and 10 points better than
+            the current pose, is sent to AMCL on /initialpose (std 5 cm, 3 deg),
+            LiDAR obstacles (added with the wrong pose) are cleared, and after
+            2 s the robot replans. At most once every 15 s.
+         4) "Front blocked" while AMCL std > 0.35 m tries relocalizing first,
+            before forcing any points into the obstacle layer.
+         Offline tests (course map, simulated scans, AMCL guess about 1 m and
+         12 deg off):
+           odometry guess 0.2 m off: 57 of 60 accepted, error median 0.03 m,
+             max 0.24 m, none wrong; 0.08 s per search
+           odometry guess 0.45 m off (shoved): 40 of 40, median 0.03 m, one at
+             0.31 m
+           without the odometry preference 2 of 20 were wrong by 1.1 to 1.9 m
+             (a matching room elsewhere), so the preference was kept
+           YIELD and moving can clearing tests still pass
+Status:  Gazebo run 2 (Nov 26) with dynamic_obstacles.py: both goals reached,
+         AMCL std stayed at or under 0.55 m, so no relocalization was needed;
+         four checks all said "no clear fit" (best 0.49 to 0.66) and correctly
+         left AMCL alone. One harmless check fired at the first goal while no
+         /amcl_pose had arrived yet (std inf): "no clear fit (best 1.00, before
+         1.00)". Fixed in Change 22: the check waits for the first /amcl_pose.
+
+
+=========================================================
+CHANGE 22: Task 2 bonus written: RRT* local replanner (task2_bonus.py)
+=========================================================
+Date:    Nov 26, 2026
+Task:    Task 2 bonus
+Reason:  README: "the correct implementation of an RRT* local path replanner for
+         navigation around static obstacles on the global path included in the
+         bonus file will receive 10 bonus points". Started with
+         ros2 launch turtlebot3_gazebo navigator.launch.py static_obstacles:=true bonus:=true
+Change:  task2_bonus.py = task2.py (A* global path, follower, YIELD for moving
+         obstacles, relocalization) plus:
+         1) RRTStar class: samples in a box around the blocked stretch (start and
+            local goal box grown by 1.5 m, 10% of samples at the goal), steers at
+            most 0.35 m from the nearest node, then
+              choose parent: the neighbour within r = min(1.5 sqrt(log n / n), 0.9 m)
+                             giving the lowest cost from the start
+              rewire:        neighbours that get cheaper through the new node take
+                             it as parent; the saving is passed down their subtree
+            Every edge is collision checked on the inflated grid (map walls plus
+            LiDAR obstacles). Up to 3000 samples, and 1200 more after the first
+            solution so rewiring can shorten it.
+         2) When an obstacle blocks the global path ahead, local_replan() finds the
+            blocked stretch within the next 5 m, takes as local goal the first
+            free path point 0.6 m past it, runs RRT* from the robot to there and
+            joins the RRT* path onto the rest of the global A* path. A narrow gap
+            is tried again with the tight clearances (as task2.py does for A*).
+            Only if RRT* finds nothing is the whole path replanned with A*.
+         3) The RRT* tree is published on /rrt_tree (Marker, line list) and the
+            local path on /local_plan, so both show in RViz.
+         4) The log line shows nodes, the first solution length and the length
+            after rewiring, e.g. "first solution 3.4 m, rewiring cut it to 3.1 m".
+         In task2.py and task2_bonus.py: the relocalization check waits for
+         the first /amcl_pose (Bug 21 status).
+         Offline tests (course map, a can dropped on the global A* path from
+         (0, 0) to (7.5, -5.6), 5 places):
+           can in a room: RRT* path 3.1 m around it, 0.61 to 0.70 m from the can
+             centre, no blocked point, about 560 nodes in 0.1 s; first solutions
+             3.3 and 3.4 m, after rewiring 3.1 m
+           can filling a 1 m corridor (A* finds no way round either): "RRT* found
+             no local path", falls back to A* (0.13 to 0.58 s)
+           20 seeds, same blocked stretch (straight line 2.75 m): RRT* mean
+             3.17 m (3.07 to 3.29) against 3.22 m without rewiring
+           task2.py YIELD test still passes
+Gazebo run (Nov 28), static_obstacles:=true bonus:=true, no moving cans:
+         goal 1 (8.60, -5.68) reached in 55.7 s (task2.py on Nov 19: 69.6 s)
+         goal 2 (-4.31, -3.88) reached in 95.0 s
+         20 RRT* local replans, none fell back to A*, no "Giving up".
+           around the can at (6, -0.5): #1 to #3, rejoined at (6.61 to 6.74, -0.5)
+           top right room: #4 to #9, rejoined at (8.2 to 8.9, -2.0 to -5.3)
+           way back past x = 3.5 to 5.3: #10 to #13
+           second can at about (-3.75, 0.5): #14 to #20, rejoined at (-4.2, -0.3)
+         Rewiring shortened the first solution in 15 of the 20, the most in
+           #1  5.0 m to 3.9 m
+           #5  4.4 m to 3.7 m
+           #9  2.3 m to 1.7 m
+         Each plan took 0.18 to 1.13 s with 354 to 815 nodes.
+Follow up (Nov 28): the timer callback is busy while RRT* runs, so the robot
+         kept its last /cmd_vel during the plan. #11 took 1.13 s, about 0.3 m
+         driven with no update close to an obstacle. task2_bonus.py:
+         1) Planning stops 0.35 s (wall time) after the first solution
+            (RRT_TIME_AFTER_FIRST) and gives up after 1.2 s with no solution
+            (RRT_TIME_MAX), on top of the sample limits.
+         2) If the block is closer than 1.2 m (RRT_STOP_DIST), zero speed is
+            sent before planning.
+         3) When rewiring finds nothing shorter the log says "rewiring found
+            nothing shorter" in place of "cut it to" the same length.
+         Offline: same results as before (can in a room 3.1 m, corridor falls
+         back to A*, RRT* 3.17 m against RRT 3.22 m over 20 seeds).
+Gazebo run 2 (Nov 28) of the follow up, same launch, no moving cans:
+         goal 1 (8.75, -5.71) reached in 55.3 s
+         goal 2 (-3.51, -0.49) reached in 86.5 s
+         20 RRT* local replans again, none fell back to A*, no "Giving up".
+         Each plan took 0.20 to 0.37 s (run 1: up to 1.13 s) with 342 to 667
+         nodes. Rewiring shortened 14 of the 20, the most in
+           #20 1.9 m to 1.1 m
+           #5  3.1 m to 2.4 m
+           #1  4.7 m to 4.1 m
+         The other 6 log "rewiring found nothing shorter".
+         Both runs replanned near x = 8.9, y = -3.0 to -5.4 in the top right room,
+         going in and coming out, so something there is not in the course map.
+         RRT* went round it each time.
+Status:  Fixed. Confirmed in Gazebo (run 2).
+
+
+=========================================================
+BUG 23: Task 2 robot hit and thrown by moving cans
+=========================================================
+Date:    Nov 28, 2026
+Task:    Task 2
+Course script: dynamic_obstacles.py spawns two trash cans and PLACES them with
+         /set_entity_state every 0.1 s (wall clock timer, no sim time):
+           obstacle0: x = -2.5, y 0.0 <-> 3.5  (0.35 m/s wall clock)
+           obstacle1: x =  5.0, y -0.7 <-> 1.5 (0.22 m/s wall clock)
+         At RTF 0.45 they move about twice as fast in sim time, both faster than
+         the robot (0.26 m/s). Grading uses other trajectories.
+Symptom: 1) Video (4:45 to 4:55): the can landed on the robot near the x = -2.5
+            lane; the robot tumbled (LiDAR fan tilted, even vertical) and came
+            down elsewhere. "Relocalization: no clear fit (best 0.33, before
+            0.04)": 4% of beams on walls while AMCL said std 0.24 m. Lost about
+            60 s (wall clock); goal reached in 134.6 s.
+         2) In the x = 5 lane: FOLLOW -> YIELD -> FOLLOW three times in 5 s,
+            "Obstacle on the path 0.0 m ahead" (the can next to the robot).
+         The Nov 26 "No progress" backups near x = 3 to 5 were the same thing.
+Cause:   1) A placed can that overlaps the robot is pushed apart by Gazebo with
+            a huge force: the robot is thrown.
+         2) task2.py saw a moving can only as obstacle cells that come and go;
+            YIELD stopped the robot where it stood, inside the can's lane.
+         3) After a throw AMCL keeps a small std, so the Bug 21 check never
+            fired, and the search only covered +-1.5 m and +-30 deg.
+Fix:     task2.py (current design):
+         1) MovingTracker: LiDAR hits over 0.15 m from every mapped wall are
+            grouped and followed in the odom frame. Velocity = slope of a line
+            through the last 1.2 s of positions; turn rate = slope of the
+            heading over 1.5 s; top speed = 80th percentile of 3 s. Over
+            0.25 m/s = moving. A slowing or turning round can is predicted both
+            ways along its lane. Moving hits stay out of the static layer.
+         2) DODGE: the next 3 s (up to 12 s across a can's circle area) are
+            checked for: keep following, stop, back away. Prediction with
+            constant speed and turn rate:
+              x(t) = x + s/w (sin(a + w t) - sin a),  y(t) = y - s/w (cos(a + w t) - cos a)
+            Needed pass 0.75 m between centres (0.55 m after 6 s of waiting).
+         3) Trail cost: positions of moving cans are remembered (10 s, 60 s for a
+            can going round) and cost extra for A* within 0.65 m: 6 per cell for
+            a turning can, 3 for a lane can. Replan when the path goes through a
+            turning can's area or along a lane for more than 1.6 m.
+         4) After 2 dodges within 60 s (or 10 s of waiting) A* treats every
+            moving can's observed area as a wall and plans round it; if there is
+            no way round, the robot waits outside it for a gap.
+         5) Lost check from the scan: under 20% of beams on walls for 1.5 s ->
+            stop, relocalize every 3 s. Whole map search (0.25 m grid, 6 deg,
+            best 8 places refined) when the near fit is under 85%; accepted only
+            with 70% on walls and 0.10 ahead of the best other place.
+         6) YIELD continues only after the old path is clear for 1 s.
+         Tried and dropped: scan to scan velocity (a static box read 0.37 m/s);
+         backing at 0.22 m/s; "keep going" when nothing is clearly safer (drove
+         into the can); straight line prediction only (circling cans hit 7 to
+         12 of 12); a DODGE exit margin (more misses in the lanes).
+Tests:   Offline, robot crossing a lane, 15 timings per can speed (sim m/s):
+           0.3 to 0.7 m/s: no dodge 6 to 10/15 hits; dodge 0/15, closest 0.74 m
+           0.9 m/s:        no dodge 10/15; dodge 1/15
+         Closed loop (task2 node, our map, ray cast LiDAR): circle in a passage
+         2 to 4 contacts per run before, 0 after (waits outside). Static box
+         never taken as moving. Thrown 2 to 4 m: whole map search 23 right,
+         0 wrong. Test tool dynamic_obstacles_test.py (2 course lanes + 2
+         circling cans; not submitted).
+Gazebo:  With dynamic_obstacles_test.py: 3 of 3 goals (77.4, 110.3, 70.0 s),
+         one likely bump at the x = -2.5 lane.
+         With the course cans (Nov 28, 04:00, RTF 0.45): about 2 minutes next to
+         the x = -2.5 lane in a cycle (clear, move in, can returns, back away,
+         every ~10 s = one can round trip), then hit: "Scan does not fit the map
+         here (11% ...)", AMCL std 0.77 m, no clear relocalization.
+Status:  NOT good enough with the course cans. Causes: it waits 0.4 to 0.5 m
+         from the lane line; 3 s look ahead against a 7 s crossing; it never
+         learns the can's cycle. Next design agreed to discuss first (see my
+         plan notes): learn each can's cycle and cross in a real
+         gap, wait 1 m from the swept area, IMU tilt and Veg style pose jump
+         check, count /bumper_collisions in tests. File md5 ea48918e.
+         Replaced by Change 24.
+
+
+=========================================================
+CHANGE 24: Task 2 moving cans: learn each can's motion, wait outside it, cross in a gap
+=========================================================
+Date:    Nov 28, 2026
+Task:    Task 2
+Reason:  Bug 23 status. Both videos (Test_1, Test2) fail the same way at the door
+         to the bottom left room: the x = -2.5 lane ends IN that door (0.8 m wide,
+         x -3.25 to -2.45 at y = 0), so the robot must pass the can's turning end.
+         It waited inside the sweep, started, backed into the lane, was hit and
+         tilted, and in Test_1 ended wedged on the low shelf for about 2.5 min.
+Geometry found offline (our map, robot 0.24 m/s, clearance 0.75 m):
+         The old A* path runs 3.3 m along the lane line. Over every start time:
+           RTF 0.42 (can 0.83 m/s)  best closest pass 0.35 m: no safe timing
+           RTF 0.60 (can 0.58 m/s)  best 0.41 m: no safe timing
+           RTF 1.00 (can 0.35 m/s)  best 0.76 m: safe for 2% of start times
+         So timing alone can not fix it; the path shape matters as much.
+Before and after (so we do not go back to the old way):
+           BEFORE (Bug 23)                       NOW
+           can = straight line or constant turn  can = learned pattern: a lane (axis,
+             rate, looked at 3 s ahead (12 s in    both turning ends, speed) or a
+             a circle area)                        circle (centre, radius, turn rate),
+                                                   predicted over the whole crossing,
+                                                   kept while the can is out of view
+           pattern forgotten when the track      pattern outlives the track; a can
+             is lost (1 s unseen)                  coming back is matched to it; an
+                                                   end turned round out of view is
+                                                   worked out from the time away
+           stop where the robot is, often        stop at a wait spot the can can not
+             0.4 m from the lane line              reach: its line + can radius
+                                                   (measured) + robot radius + 0.20 m;
+                                                   no fixed distance
+           go when the next 3 s look clear       go only when the WHOLE stretch to the
+                                                   exit clears the can, for a fast
+                                                   (0.26 m/s) and a slow (0.21 m/s,
+                                                   plus turn time) robot
+           DODGE could stop or back up inside    CROSS: committed, full speed, no stop
+             the lane                              and no backing in the area
+           A* path along the lane line           A* cost 50 per cell where the robot
+                                                   can not stand, plus a slope near the
+                                                   line: short square crossings and
+                                                   wait spots between them (two stage
+                                                   crossing at the door)
+           cans under 0.25 m/s seen as static    slow cans (from 0.10 m/s) count as
+             (the x = 5 can at RTF 1 is            moving when they go 0.5 m straight
+             0.22 m/s: driven into)                within 3.5 s
+           can centre = mean of the visible      mean moved 0.6 x radius away from the
+             arc (0.15 to 0.25 m short)            LiDAR (lane ends now within 0.05 m)
+           circle from v / w per scan            least squares circle through all
+             (wrong when walls hide the circle)    positions (centre within 0.05 m)
+           no tilt check                         IMU tilt and jolt checks
+Change:  task2.py:
+         1) MovingTracker patterns. Lane: axis by PCA of 40 s of positions,
+            spread across it under 0.12 m; an end is where the direction along
+            the axis flips (furthest point of the last 4 s). Circle: least
+            squares fit, radius under 2.5 m, rms under 0.06 m, better than the
+            line; learned after 150 deg of it are seen. Phase from the last
+            sighting:
+              lane    q(t) = (q0 + v (t - t0)) mod 2L,  s = q if q < L else 2L - q
+              circle  th(t) = th0 + w (t - t0),  w = +-v / R
+            An end not seen yet is put at the mapped wall along the axis (the
+            widest the lane can be); such a can is only waited for, up to 40 s.
+         2) Clearances per can: clr = r + 0.21 + v * 0.3 + 0.10 (moving robot,
+            timing error), wclr = r + 0.21 + 0.20 (robot standing still).
+         3) path_stretch(): the first part of the path (within 4 m) closer than
+            wclr + 0.10 to the can's line is where the robot can not stand. The
+            wait spot is just before it.
+         4) cross_margins(): for start times 0 to 40 s (0.2 s steps) the robot
+            waits, then drives the path; margin = min(distance - clr) over the
+            samples still in the stretch and closer than wclr to the line.
+         5) States: FOLLOW (go through if the margin now is >= 0, else slow to a
+            stop at the wait spot), HOLD (learn, replan once with the can's cost,
+            start when the margin is >= 0), CROSS (committed), BACKOUT (only when
+            the robot finds itself inside with the can coming and backing passes
+            further away than going on). With no safe window in a whole period:
+            take the best moment of the period if it still passes 0.20 m apart,
+            else after 1.5 periods take the best moment anyway (it repeats, so
+            waiting longer never helps).
+         6) CROSS creeps on (0.08 m/s) when the only thing in front is a mapped
+            wall (a door post), so it does not freeze in the can's way.
+         7) IMU (/imu): tilt over 6 deg for 0.3 s -> TILT: stop; still tilted
+            after 2 s -> back off 2 s and mark the spot ahead as an obstacle (the
+            LiDAR can not see a low shelf); level for 1 s -> relocalize once.
+            While tilted, scans are not used for tracking or obstacles. A
+            sideways or forward acceleration over 4 m/s^2 logs "IMU jolt" and
+            counts it (likely contact, for testing).
+         8) Cans with a pattern are left out of the old DODGE / YIELD logic; the
+            zone gate is off for a learned circle.
+         Grading cans move differently: nothing in the code knows the course
+         lanes; ends, speed, size and period all come from the LiDAR.
+Tests:   Closed loop sim (task2 node, our map, ray cast LiDAR, 4 can phases per
+         case, contact = centres closer than 0.45 m). Contacts per run:
+           case                           old (ea48918e)    new
+           lane x = 5,    RTF 0.42        0, 1, 0, 1        0, 0, 0, 0
+           lane x = -2.5, RTF 0.42        4, 3, 1, 4        0, 1, 1, 1
+           lane x = -2.5, RTF 0.60        1, 1, 1, 1        0, 0, 0, 0
+           lane x = 5,    RTF 1.00        0, 1, 0, 0        0, 0, 0, 0
+           lane x = -2.5, RTF 1.00        0, 0, 0, 0        0, 0, 0, 0
+           circle beside the route 0.6    not reached       reached 45 to 50 s, 0
+           circle in the door 0.4 / 0.6   not reached       reached 60 to 71 s, 1
+           circle near the route (test    0, 47 to 49 s     0, 47 to 48 s
+             script obstacle3)
+         Goal times with the lanes: 45 to 76 s (old 43 to 72 s).
+         x = -2.5 at RTF 0.42: the closest pass at the best timing is 0.30 to
+         0.35 m on any path (the can's end sits in the door), so one touch is the
+         best possible there. At RTF 0.6 and above: no contact.
+         Static can beside the route: same paths and times as before (never
+         taken as moving). Box test, dodge, turn rate, whole map search,
+         relocalization, YIELD and moving cell clearing tests: all still pass.
+         IMU tilt test (sim): a 1 s tilt stops the robot, it relocalizes and
+         reaches the goal; a 6 s tilt backs off and marks the spot.
+Limits:  The crossing is driven open loop (no speed change to keep to the
+         plan). A can circling inside a doorway still touches once.
+Gazebo (Nov 28, 06:00, course cans, RTF about 0.5, static_obstacles:=true):
+         both lanes learned from the LiDAR: x = 5 (4.89..5.11, -0.59..1.29),
+         0.41 to 0.47 m/s, period 8.6 to 9.2 s; x = -2.5 (0.14 to 3.36), 0.69 m/s,
+         period 9.3 s. Far ends worked out while out of view.
+           bottom left goal  reached in 135.4 s (40 s and 48 s waits at the lanes)
+           (7.12, 1.90) goal reached in 111.4 s ("safe window" at x = 5)
+         Only IMU jolt over 15 m/s^2: before the first goal. Contact counter log
+         was empty (rclpy logs go to stderr; tee needs 2>&1).
+         Seen: 1) a wait missed the best moment of the period for 40 s (checked
+         every 0.3 s, margin changes 0.15 m in that time); 2) the old turning
+         area gate stopped the robot at the learned x = -2.5 lane for 10 s and
+         try_avoid planned a 15 m detour; 3) a short "inside, backing out"
+         right after stopping at the wait spot.
+Follow up: HOLD checks every tick once learned and takes the best moment
+         within 0.05 m; the old gate is off near any can with a pattern; the "no
+         pattern yet" line only after 8 positions. JOLT_ACC 4 to 15 m/s^2 (the
+         robot's own starts and stops read 4 to 9). Sim at RTF 0.5 (new case):
+         x = -2.5 lane 0 contacts in 4 runs (closest 0.46 m), x = 5 0 contacts;
+         other RTFs as before.
+Status:  task2.py md5 a1757447. Waiting for a Gazebo run
+         with the contact counter working.
+
+
+=========================================================
+COURSE FACTS (README and Piazza)
+=========================================================
+* Points: Task 1 36 (85% coverage), Task 2 18, Task 3 36, slides 20. Bonus:
+  unknown world (+10), RRT* (+10), Task 3 ranking (+10/+5/+3). -2 per collision
+  in Tasks 2 and 3; Task 2 time counts only collision free goals.
+* Task 1: 10 minutes IN TOTAL for both worlds (Piazza @54). Grading uses SIM TIME.
+* Task 2 goals come on /move_base_simple/goal. Trash cans never block all paths.
+* All 3 tasks together under 20 minutes. Relative paths only. Full rules: the
+  course final project README.
+
+
+=========================================================
+RESULTS SO FAR
+=========================================================
+Nov 12  Task 1 run 1 (before the Bug 1 fix): 50.6 m^2 mapped in 224 s, stopped early.
+Nov 12  Task 1 run 2 (Bug 1 fix, Bug 2 present): 3.4 m^2 in 24 s, never left the start.
+Nov 12  Offline simulation (Bug 2 fix): 90.9% coverage in about 4 to 5 min.
+Nov 12  Task 1 run 3 (Bug 2 fix), Gazebo: 98.3 m^2 mapped in 371 s (sim time),
+        finished by itself. The RViz map matches the whole Gazebo house. The large
+        unknown area right of the corridor is outside the house. RTF 0.65.
+Nov 12  Map saved from run 3: map.pgm, 297 x 209 cells at 0.05 m.
+        Task 1 is done for the progress check.
+Nov 12  Task 2 run (Bug 5 fix), Gazebo, static_obstacles:=true: goal in the top
+        right room, past the trash can, reached at (7.36, -5.79) in 89.4 s (sim
+        time). The can was detected (330 to 380 obstacle cells), the robot
+        replanned several times, and there was no loop. RTF 0.45.
+Nov 19  Task 1 run 4 (recorded for the progress video), Gazebo: 98.0 m^2 mapped in
+        321 s (sim time), finished by itself, whole house mapped including the
+        top right room. About the last 40 s were the final checks (blacklist
+        cleared, spins, "No reachable frontier" three times). RTF 0.72.
+Nov 19  Task 1 run 5 (Bug 6 fix), Gazebo: 98.8 m^2 mapped in 351 s (sim time),
+        the best coverage so far. From the second "No reachable frontier" to
+        DONE took about 6 s (one fast spin); before the fix the ending took
+        about 40 s. RTF 0.71.
+Nov 19  Task 1 run 6, Gazebo: 98.5 m^2 mapped in 320 s (sim time), ending about
+        7 s. Runs 4 to 6 all map 98 to 99 m^2 in 320 to 351 s. RTF 0.72.
+Nov 19  Task 2 run (recorded for the progress video), static_obstacles:=true:
+        goal 1 in the top right room past the trash can reached at (7.54, -5.71)
+        in 69.6 s; goal 2 back to the middle reached at (3.09, -0.69) in 58.0 s
+        (sim time). "No path; retrying with tight clearance" fired once and found
+        a way past the can. No "Giving up". RTF about 0.5.
+Nov 19  Progress check submitted: Task 1 and Task 2 videos at 2x speed (zip) on
+        Gradescope, survey submitted on Brightspace. One day before the deadline.
+Nov 22  Task 2 with dynamic_obstacles.py: goal in the top right room reached;
+        moving cans left a trail of 323 obstacle cells (fixed in Bug 10).
+Nov 22  Task 3 run (Bug 15 fix), Gazebo: all three balls found in 304.8 s (sim
+        time); red 0.11 m, blue 0.23 m, green 0.37 m off. About 125 s lost in a
+        closer look loop on blue (see Bug 16).
+Nov 26  Task 3 run (Bug 16 fix), Gazebo: scan matching 89% of scans, blue 0.04 m
+        off, green 0.32 m off (table leg), red not confirmed (see Bug 17). RTF 0.60.
+Nov 26  Task 3 run 2 (Bug 17 fix): blue 0.02 m, green 0.13 m off; red not found
+        in about 12 min, tour revisited rooms and skipped the alley (Bug 18).
+Nov 26  Task 3 run 3 (Bug 18 fix): AMCL map -> odom lost, scans frozen, robot
+        kept its last command and drove around one room (Bug 19). RTF 0.53.
+Nov 26  Task 3 run 4 (Bug 19 fix), Gazebo: ALL THREE BALLS FOUND IN 261.6 s (sim).
+          blue   (6.98, -0.70)   78.7 s   off 0.02 m
+          green  (7.83, -4.98)  155.9 s   off 0.17 m (x)
+          red    (-4.98, -2.93) 261.5 s   off 0.07 m (found in the alley behind
+                                          the cricket ball, on odometry)
+Nov 26  Task 1 run 7 (Change 7, 280 s version), house: 98.1 m^2 mapped, the whole
+        house as in runs 4 to 6 (98.0 to 98.8 m^2 in 320 to 371 s), now stopped by
+        the time limit at 277 s. About 25 s (199 to 224 s) went back and forth
+        between two tiny frontiers, (7.56, 3.38) and (8.56, 3.58), 5 to 6 cells each.
+Nov 26  Task 1 run 8 (bonus:=true, which loads the same house): 98.4 m^2 at the
+        280 s limit; house done by about 230 s, the rest on scraps (Bug 20).
+        map_saver_cli: "Failed to spin map subscription".
+Nov 26  Task 1 run 9 (Bug 20 fix), house: Exploration complete, 98.9 m^2 in 259 s
+        (sim). Saved as ~/house_v2 (301 x 209 at 0.05 m) with
+        map_saver_cli ... --ros-args -p map_subscribe_transient_local:=true
+        (the plain command gave "Failed to spin map subscription").
+Nov 26  Task 2 run with dynamic_obstacles.py: goal 1 (8.04, -5.64) reached in 55.2 s;
+        goal 2 (-3.33, -4.60), 25 m: AMCL lost near x = 4, "Giving up" (Bug 21).
+Nov 26  Task 2 run 2 (Bug 21 fix) with dynamic_obstacles.py, both lanes crossed:
+          goal 1 (8.37, -5.84), 14.2 m path: reached in 101.0 s; about 55 s of it
+            were four "No progress, backing up and replanning" near x = 3 to 5
+            (AMCL std 0.48 to 0.55 m)
+          goal 2 (-4.70, -4.64), 24.8 m path: reached in 111.0 s, no backups
+Nov 28  Task 2 bonus run (Change 22), static_obstacles:=true bonus:=true:
+          goal 1 (8.60, -5.68): reached in 55.7 s
+          goal 2 (-4.31, -3.88): reached in 95.0 s
+          20 RRT* local replans around both cans, no A* fallback, no "Giving up"
+Nov 28  Task 2 bonus run 2 (Change 22 follow up):
+          goal 1 (8.75, -5.71): reached in 55.3 s
+          goal 2 (-3.51, -0.49): reached in 86.5 s
+          20 RRT* replans, 0.20 to 0.37 s each, no A* fallback, no "Giving up"
+Nov 28  Task 2 run with dynamic_obstacles.py (video): goal (-4.25, -0.70) reached in
+          134.6 s, but the robot was thrown by the can at x = -2.5 and was lost
+          for about 60 s (wall clock); YIELD flipping in the lane at x = 5 (Bug 23)
+Nov 28  Task 2 run (Bug 23 fix) with dynamic_obstacles_test.py (2 lanes + 2 circles):
+          3 goals reached in 77.4 s, 110.3 s and 70.0 s; one likely bump at the
+          x = -2.5 lane, AMCL recovered by itself
+Nov 28  Task 2 run (same code) with the course dynamic_obstacles.py, RTF 0.45:
+          about 2 minutes stuck next to the x = -2.5 lane, then hit and lost
+          (Bug 23 status). Not good enough yet.
+
+
+=========================================================
+TO DO (see my plan notes)
+=========================================================
+* Task 2: Gazebo runs of Change 24 with the course cans and the test script.
+* Task 3: copy Change 24 into task3.py (Task 3 may have moving cans too).
+* Task 3: green 0.13 to 0.17 m short in x; target under 200 s.
+* Videos: Task 2 with the course cans, Task 3. Slides, walkthroughs, packing
+  (dynamic_obstacles_test.py never in the zip).
