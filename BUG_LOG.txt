@@ -1032,6 +1032,184 @@ Status:  task2.py md5 a1757447. Waiting for a Gazebo run
 
 
 =========================================================
+CHANGE 25: Task 2 moving cans: the can's own clock, go round first, old dodge removed
+=========================================================
+Date:    Nov 28 to Dec 1, 2026
+Task:    Task 2
+Gazebo runs of Change 24 (Nov 28, course cans, RTF about 0.45) found:
+         1) Contacts with obstacle1 right after "Out of the can's area", even with a
+            "safe window" (+0.02 m). Crossings took 12 to 14 s (wall) for 1.5 m:
+            the robot stopped in the lane whenever it saw the can 0.6 to 0.8 m ahead
+            (front stop). Fixed: in CROSS only something unmapped within 0.4 m stops
+            it; crossing speed is measured and used ("1.5 m in 6.5 s, 0.24 m/s").
+         2) The same can learned five ways: 0.38 to 0.47 m/s, period 8.3 to 11 s,
+            top end 1.25 to 1.44 (true 1.5). Cause: dynamic_obstacles.py moves the
+            cans on a WALL clock timer (0.1 s); our code used sim time, and the RTF
+            drifts 0.42 to 0.50, so the speed and period seen in sim time drift too.
+         3) After a hit, every wall looked like a mover (odometry does not see a
+            shove): fake cans, 110 s waiting for nothing. Then, after dropping half
+            learned patterns on each hit, the robot waited ON the x = -2.5 line and
+            was hit 11 times.
+         4) Trash can size checked from the mesh (models/trash_can, inches, 0.0254):
+            round, radius 0.23 to 0.25 m up to robot height (lid rim 0.30 m and
+            handles 0.32 m only above 0.55 m). The LiDAR reading (0.25 m) is right.
+            /model_states positions in the contact counter were stale (it gave 0.76,
+            1.43 and 5.3 m "contact" distances), so only its counts and times are used.
+Repos checked (Dec 1): course repo Fall 2026 (dynamic_obstacles.py, added Nov 21);
+         Udit176 Fall 2024 has the SAME dynamic_obstacles.py byte for byte and a plain
+         A* task2.py with no LiDAR use; aswanback Spring 2023 pushes away from LiDAR
+         points (potential field); others static only. No past solution predicts the
+         cans. Grading will most likely use the same mechanism (lanes, wall clock).
+Change:  task2.py:
+         1) Each can's speed is measured in sim time AND wall time over straight runs;
+            the clock with the smaller spread is used ("Can 0 keeps time with the wall
+            clock (speed spread 10% in sim time, 3% in wall time)"). The crossing check
+            converts sim seconds to the can's clock with the RTF measured over 5 s.
+         2) Lane ends = furthest turning point seen (5 Hz scans read ends short).
+         3) Go round first: a lane ahead is planned round once with its strip as a
+            wall; taken if at most 1.5 x and +6 m longer ("Going round the area of
+            can N"). Slides FAQ: goals are chosen so the robot must go round obstacles.
+         4) A moving can with no pattern yet already has a strip: its line along its
+            velocity, out to the walls. The robot waits outside it and learns.
+         5) A hit resets the tracks only (patterns are kept).
+         6) Fallback when no window has the full clearance: tight (0.12 m between
+            bodies), close (after 1.5 periods, still apart), last (after 60 s).
+         7) Removed the Bug 23 dodge code: DODGE state, choose_dodge, closest_pass,
+            straight line and turn rate prediction, trail memory and costs, the area
+            gate, try_avoid, fit_turn. task2.py 2406 to 2038 lines.
+Tests:   Harsh closed loop sim (round can r 0.235 m, cans on the wall clock at the
+         course wall speeds, RTF drifting +-8%, contact = centres under 0.48 m),
+         contacts in 4 runs each:
+           case                    md5 39c24ab2    md5 0556c08d
+           x = 5,    RTF 0.45      0               0
+           x = -2.5, RTF 0.45      1               0
+           x = 5,    RTF 1.0       0               0
+           x = -2.5, RTF 1.0       0               0
+           circle beside route     0, 44 to 50 s   0, 34 to 44 s (goes round)
+         Static box, relocalization, whole map search, YIELD, static can: still pass.
+Gazebo (Dec 1, course cans, md5 0556c08d):
+         goal 1 top right (8.93, -5.71) reached in 60.0 s
+         goal 2 bottom left (-3.47, -1.85) reached in 99.9 s
+         both lanes learned (x = -2.5: -0.16 to 3.50, true 0 to 3.5; x = 5: -0.66
+         to 1.42, true -0.7 to 1.5); can 0 chose the wall clock; 3 crossings, 6.1 to
+         6.4 s each; no Shoved, no IMU hit, no CONTACT line. The contact counter
+         was running (its first line is in contacts31.log): zero contacts.
+Status:  Works in Gazebo with the course cans. To do: more goals, video; then the
+         same logic in task3.py.
+
+
+=========================================================
+CHANGE 26: Task 2 code trimmed for the presentation (same behaviour)
+=========================================================
+Date:    Dec 1, 2026
+Task:    Task 2
+Change:  No new logic. task2.py 2038 -> 1986 lines:
+         * the main loop calls one method per state (idle_step, plan_step,
+           follow_step, hold_step, cross_step, backout_step, yield_step, align_step):
+           timer_cb is now 38 lines and reads as the state machine it is
+         * clean_walls() shared by the planner and the scan matcher
+         * Planner.cells() for the three places that turned points into cells
+         * pose() uses lookup(); reloc_then() for the four "relocalize, then go on"
+           places; path_blocked() folded into blocked_ahead()
+         * removed: the IMU jolt counter (the contact counter does that job; the
+           shove reset stays), the "no pattern yet" log, unused names
+Test:    Harsh sim, both course lanes, RTF 0.45 and 1.0, 4 phases each (16 runs):
+         the log is identical line for line to md5 0556c08d. Relocalization,
+         whole map search, tilt, YIELD, static box and callback tests: same output.
+Status:  md5 c9281b40. 0556c08d kept as the backup.
+
+
+=========================================================
+NOTE 27: two course scripts move the same cans during our moving can tests
+=========================================================
+Date:    Dec 1, 2026
+Task:    Task 2 (test setup, not a bug in task2.py)
+Symptom: Gazebo run (old md5 0556c08d): 2 contacts with obstacle1 near the x = 5
+         lane. Contact 1 right after "Out of the can's area", obstacle1 at
+         (6.00, -0.70), 0.35 m from the robot (5.66, -0.59), well off the lane.
+         Contact 2 with obstacle1 "2.00 m apart". Three "Shoved" lines.
+Cause:   navigator.launch.py static_obstacles:=true starts static_obstacles.py
+         (it also starts task2). That script runs a 0.1 s timer that puts
+         obstacle0 at (-3.75, 0.5) and obstacle1 at (6.0, -0.7) forever.
+         dynamic_obstacles.py moves the SAME two models on its own 0.1 s timer,
+         so each can jumped between its lane and the static spot about 10 times
+         a second. The robot leaving the x = 5 lane drove into the copy at
+         (6.0, -0.7); a copy of obstacle0 stood next to the bottom left door.
+         This also explains the "stale" /model_states positions in the contact
+         counter and some door trouble in earlier runs.
+Fix:     Test procedure only: after the launch,
+           pkill -f lib/turtlebot3_gazebo/static_obstacles
+         then start dynamic_obstacles.py.
+Gazebo (Dec 1, trimmed md5 c9281b40, static script stopped):
+         goal 1 top right (8.89, -5.71) reached in 56.7 s
+         goal 2 bottom left (-3.48, -1.87) reached in 119.0 s
+         both lanes learned (x = -2.5: -0.02 to 3.44; x = 5: -0.67 to 1.43), can 0
+         on the wall clock, 3 crossings of 5.8 to 6.4 s, no Shoved, zero contacts
+         (counter running from before goal 1).
+Open:    Ask on Piazza how grading runs the moving cans (with or without
+         static_obstacles:=true).
+
+
+=========================================================
+BUG 28: moving can tracker: crash, wrong lane ends (found while porting to Task 3)
+=========================================================
+Date:    Dec 1, 2026
+Task:    Task 2 and Task 3 (the same tracker code)
+Found:   Closed loop sim of the Task 3 node with the course cans (new test tool
+         sim3.py: task3 node, ray cast LiDAR on our map, cans on the wall clock,
+         simulated ball sightings; not submitted).
+Bugs and fixes:
+         1) Crash: classify() returns ('circle', None) when a can once fitted as a
+            circle has too few or too short positions; feed_circle() then failed
+            unpacking None. In ROS this exception stops the node. Fixed: a circle
+            is only fed with a fit.
+         2) A far end worked out from time out of view (y = -3.41) beat six seen
+            turning points (-1.2): the time away held more than one trip. The robot
+            crossed while the model had the can going away, and was hit. Fixed:
+            lane_ends() uses an end worked out from time away only when that end
+            was never seen; after learning, such an end only refines a known one
+            (within 1.0 m); any end is clamped at the mapped wall along the lane.
+         3) A can going out of view behind a door post looked like it turned:
+            lane learned as 0.05 to 1.46 (true 0 to 3.5). Fixed: a turning point
+            counts only once the same track is seen going 0.5 m away from it
+            (TURN_CONFIRM); an end is never short of a place the can was seen.
+         4) Inside the area of a can not learned yet, inside_decide() could cross on
+            a meaningless margin. Fixed: it backs out when the space behind is free.
+Tests:   Task 2 harsh sim, both lanes, RTF 0.45 and 1.0 (16 runs): 0 contacts, same
+         times as md5 0556c08d. One middle version (2 without the refine rule) hit
+         once at x = 5; the refine rule fixed it. Relocalization, whole map search,
+         tilt, YIELD, static box, callback tests: same output.
+Status:  task2.py md5 bbf9f3f8 (2013 lines). Needs one Gazebo run.
+
+
+=========================================================
+CHANGE 29: Task 3 uses the Task 2 moving can logic
+=========================================================
+Date:    Dec 1, 2026
+Task:    Task 3
+Reason:  The README asks Task 3 to reuse the Task 2 obstacle avoidance. The Task 3
+         test launch only has static obstacles, but if cans move at grading each
+         contact costs 2 points.
+Change:  task3.py: the Task 2 tracker, patterns, clock choice, band cost, go round
+         first, HOLD / CROSS / BACKOUT copied unchanged (FOLLOW is GO here); moving
+         beams kept out of the obstacle layer; viewpoints and closer look spots never
+         where a can passes; a spin or look is cut short if a can's area is found
+         under the robot; shove reset from /imu; the planner lock is an RLock (the
+         tracker runs in the LiDAR thread). 1449 -> 2482 lines.
+Tests:   sim3.py on our map (course map ICP replaced by ours in the sim):
+           case                     old task3            new task3
+           no cans                  216 s, 0 contacts    216 s, 0 (identical)
+           course cans, RTF 0.45    7, 7, 7 contacts     0 in 4 of 6, 1 in 2 of 6
+           course cans, RTF 1.0     1, 2, 2              0 in 6 of 6, 215 to 262 s
+         Ball errors 0.3 to 2.8 cm in every run.
+Limits:  At RTF 0.45 the path to the top left room crosses the x = -2.5 lane in its
+         middle; the can (0.77 m/s sim) leaves no safe gap there, and after 60 s the
+         best moment is taken. Crossing near a lane end would avoid it (not done:
+         it would change Task 2 paths too).
+Status:  task3.py md5 9cac3a09. Needs a Gazebo run (spawn_objects:=true).
+
+
+=========================================================
 COURSE FACTS (README and Piazza)
 =========================================================
 * Points: Task 1 36 (85% coverage), Task 2 18, Task 3 36, slides 20. Bonus:
@@ -1039,8 +1217,8 @@ COURSE FACTS (README and Piazza)
   in Tasks 2 and 3; Task 2 time counts only collision free goals.
 * Task 1: 10 minutes IN TOTAL for both worlds (Piazza @54). Grading uses SIM TIME.
 * Task 2 goals come on /move_base_simple/goal. Trash cans never block all paths.
-* All 3 tasks together under 20 minutes. Relative paths only. Full rules: the
-  course final project README.
+* All 3 tasks together under 20 minutes. Relative paths only. Full README:
+  PROJECT_INSTRUCTIONS.md.
 
 
 =========================================================
@@ -1126,13 +1304,19 @@ Nov 28  Task 2 run (Bug 23 fix) with dynamic_obstacles_test.py (2 lanes + 2 circ
 Nov 28  Task 2 run (same code) with the course dynamic_obstacles.py, RTF 0.45:
           about 2 minutes stuck next to the x = -2.5 lane, then hit and lost
           (Bug 23 status). Not good enough yet.
+Dec 1   Task 2 run (Change 25, md5 0556c08d) with the course cans, RTF about 0.45:
+          top right goal reached in 60.0 s, bottom left goal in 99.9 s; both lanes
+          learned, 3 timed crossings (6.1 to 6.4 s each), no hit, no Shoved.
+Dec 1   Task 2 run (Change 26, md5 c9281b40), static script stopped (Note 27):
+          top right goal 56.7 s, bottom left goal 119.0 s, zero contacts.
 
 
 =========================================================
-TO DO (see my plan notes)
+TO DO (see STATUS.md)
 =========================================================
-* Task 2: Gazebo runs of Change 24 with the course cans and the test script.
-* Task 3: copy Change 24 into task3.py (Task 3 may have moving cans too).
+* Task 2: third goal and the video (static script stopped, Note 27).
+* Gazebo: task2.py bbf9f3f8 (Bug 28) and task3.py 9cac3a09 (Change 29).
+* Presentation: one page diagram of the moving can logic; trim task2.py further.
 * Task 3: green 0.13 to 0.17 m short in x; target under 200 s.
 * Videos: Task 2 with the course cans, Task 3. Slides, walkthroughs, packing
   (dynamic_obstacles_test.py never in the zip).

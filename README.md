@@ -31,9 +31,14 @@ relative (`get_package_share_directory`).
 | Task | Command |
 |---|---|
 | Task 1 | `ros2 launch turtlebot3_gazebo mapper.launch.py` |
-| Task 2 | `ros2 launch turtlebot3_gazebo navigator.launch.py static_obstacles:=true`, then in a second terminal `python3 dynamic_obstacles.py` (course script, Piazza @55). Goals from RViz "2D Goal Pose" or `/move_base_simple/goal`. |
+| Task 2 | `ros2 launch turtlebot3_gazebo navigator.launch.py static_obstacles:=true`, then `pkill -f lib/turtlebot3_gazebo/static_obstacles` (see the note below), then in another terminal `python3 dynamic_obstacles.py` (course script, Piazza @55). Goals from RViz "2D Goal Pose" or `/move_base_simple/goal`. |
 | Task 2 bonus | `ros2 launch turtlebot3_gazebo navigator.launch.py static_obstacles:=true bonus:=true` |
-| Task 3 | `ros2 launch turtlebot3_gazebo navigator.launch.py spawn_objects:=true` |
+| Task 3 | `ros2 launch turtlebot3_gazebo navigator.launch.py spawn_objects:=true` (with moving cans: `pkill -f lib/turtlebot3_gazebo/static_obstacles_task3`, then `python3 dynamic_obstacles.py`) |
+
+Note on moving can tests: `static_obstacles.py` (and `static_obstacles_task3.py`) put the
+cans back at fixed spots every 0.1 s for as long as they run. `dynamic_obstacles.py` moves
+the same models (`obstacle0`, `obstacle1`), so with both running a can jumps between its
+lane and the fixed spot. The static script is stopped before the moving cans start.
 
 Saving the Task 1 map:
 `ros2 run nav2_map_server map_saver_cli -f map --ros-args -p map_subscribe_transient_local:=true`
@@ -68,6 +73,12 @@ Saving the Task 1 map:
 * **Path shape.** A* gets an extra cost where the robot can not stand, so it crosses
   a lane square on and finds wait spots between crossings (a two stage crossing at
   the bottom left door, where the course lane ends inside the doorway).
+* **The can's own clock.** Each can's speed is measured in sim time and in wall time; the
+  steadier one is used (the course script moves the cans on a wall clock timer, and the
+  real time factor drifts). A lane end is only taken once the can is seen going away
+  from it, is never short of a place the can was seen, and never past the mapped wall.
+* **Go round first.** A lane ahead is planned round once with its area as a wall; the
+  way round is taken if it is at most 1.5 times (and 6 m) longer.
 * **Recovery.** Scan to map fit check, whole map relocalization after a throw, IMU
   tilt check (stop, back off a low shelf, relocalize once level).
 
@@ -87,18 +98,20 @@ Saving the Task 1 map:
 * One Kalman filter per colour; scan to map alignment corrects the camera pose before
   each sighting. Results on `/red_pos`, `/green_pos`, `/blue_pos`.
 * Separate threads for driving, LiDAR and camera.
+* Moving cans: the same code as Task 2 (learned lanes and circles, wait spots, timed
+  crossing). Viewpoints and closer look spots are never placed where a can passes.
 
 ## Results so far (Gazebo, sim time)
 
 | Task | Result |
 |---|---|
 | Task 1 | Whole house, 98.9 m^2, in 259 s, ending by itself |
-| Task 2 | Static cans: 55 to 70 s per goal. Course moving cans (RTF about 0.5): both lanes learned from the LiDAR, goals reached in 111 to 135 s |
+| Task 2 | Static cans: 55 to 70 s per goal. Course moving cans (Dec 1, RTF about 0.45): goals reached in 56.7 to 60.0 s (top right room) and 99.9 to 119.0 s (bottom left room), zero contacts |
 | Task 2 bonus | 20 of 20 RRT* replans in Gazebo, 0.20 to 0.37 s each, rewiring shortened 14 of 20 |
-| Task 3 | All 3 balls in 261.6 s; errors blue 0.02 m, red 0.07 m, green 0.17 m |
+| Task 3 | All 3 balls in 251.2 s without moving cans and 437.9 s with the course moving cans; errors 0.01 to 0.23 m (one run placed red on the cricket ball, under study) |
 
 Offline closed loop tests (the task2 node, our map, ray cast LiDAR, contacts counted)
-are in `BUG_LOG.txt`, Change 24. At the course lane speeds for RTF 0.5 to 1.0 there
+are in `BUG_LOG.txt`, Changes 24 to 29 and Bug 28. At the course lane speeds for RTF 0.5 to 1.0 there
 were no contacts; at RTF 0.42 the door lane can not be passed without a touch on any
 path (the can's end sits in the 0.8 m doorway).
 

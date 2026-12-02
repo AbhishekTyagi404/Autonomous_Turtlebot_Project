@@ -27,6 +27,7 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav_msgs.msg import Path
+from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.time import Time
@@ -100,51 +101,39 @@ TRACK_MIN_SPAN = 0.6     # s of positions needed before a velocity is trusted
 TRACK_FORGET = 1.0       # s unseen before a track is dropped
 MOVING_SPEED = 0.25      # m/s; a track this fast is moving (a static box reads up to 0.17)
 MOVING_MIN_N = 4
-SLOW_WINDOW = 3.5        # s; a slower can counts as moving when it keeps going for this long:
-SLOW_NET = 0.5           # m moved in a straight run within SLOW_WINDOW (a box seen from a new
+SLOW_WINDOW = 2.0        # s; a slower can counts as moving when it keeps going for this long:
+SLOW_NET = 0.30          # m moved in a straight run within SLOW_WINDOW (a box seen from a new
                          # side shifts by at most its own size, and not steadily)
 SLOW_SPEED = 0.10        # m/s; the slowest moving can handled
 MOVING_MEMORY = 3.0      # s a track that has moved still counts as moving (it may turn round)
-DANGER_R = 0.75          # m; closest allowed pass between robot centre and a moving group's centre
-DODGE_HORIZON = 3.0      # s looked ahead
-DODGE_GO = 0.22          # m/s assumed along the path when checking "keep going"
 DODGE_BACK = 0.15        # m/s backing away
-DODGE_RELAX_AFTER = 6.0  # s of waiting after which a tighter pass is accepted
-DANGER_R_TIGHT = 0.55    # m; that tighter pass (contact is at about 0.45 to 0.5 m)
-TURN_WINDOW = 1.5        # s of headings a track's turn rate is fitted over
-TURN_MAX = 2.0           # rad/s; turn rates above this are noise
-TRAIL_TIME = 10.0        # s a moving can's past positions are remembered for planning
-TRAIL_TIME_TURN = 60.0   # s for a can that keeps turning (it stays in its area)
-T_AREA = 1.0             # m; size of a can's circle area counted around the entry point
-ZONE_GATE = 1.0          # m; this close to a turning can's area, enter only with the can in view
-TRAIL_R = 0.65           # m; cells this close to a remembered position cost more
-TRAIL_COST = 6.0         # extra cost per cell near a can that keeps turning (no gap to wait for)
-TRAIL_COST_LANE = 3.0    # extra cost near a can going back and forth (crossing is fine,
-                         # driving along its lane is not: it comes from behind faster than us)
-LANE_ALONG = 1.6         # m of path inside a lane's area = along it (crossing takes about 1.3 m)
-TURNING = 0.3            # rad/s; a track turning steadily faster than this goes round
-TRAIL_REPLAN_GAP = 3.0   # s between replans to go round a moving can's area
-ZONE_HORIZON_MAX = 12.0  # s; to cross a can's area the check looks until the robot is out of it
-AVOID_AFTER = 2          # dodges for the same area within AVOID_WINDOW: plan round it entirely
-AVOID_WINDOW = 60.0      # s
-AVOID_WAIT = 10.0        # s of one dodge that counts as a failed try as well
-AVOID_HOLD = 60.0        # s the area stays blocked for A* once it is
+DETOUR_RATIO = 1.5       # a way round a can's area is taken if at most this much longer ...
+DETOUR_EXTRA = 6.0       # ... and at most this many metres longer
 YIELD_CLEAR_TIME = 1.0   # s the old path must stay clear before leaving YIELD
 
 # learned motion patterns of moving cans (lane back and forth, or circle), and timed crossing
 PAT_KEEP = 40.0          # s of positions kept per pattern
 PAT_FORGET = 300.0       # s unseen before a pattern is dropped
+LANE_END_PAD = 0.15       # m (+ 0.2 s of can travel) the band reaches past a lane's ends
+PAT_PARTIAL_FORGET = 8.0 # s unseen before a pattern still being learned is ignored
+CLOCK_SAMPLES = 8        # straight runs of a can before its clock (sim or wall) is chosen
+CLOCK_RATIO = 0.7        # the wall clock is used when its speed spread is below 0.7 x sim's
+SHOVE_ACC = 30.0         # m/s^2: a hit that moves the robot (odometry does not see it):
+                         # tracks and partial patterns are reset, else walls look like movers
 PAT_JOIN = 0.35          # m; a new moving track this close to a pattern's swept line is that can
 LANE_RMS = 0.12          # m; spread across the motion axis below this means a lane
 LANE_MIN_SPAN = 0.8      # m seen along the axis before a lane is fitted
+TURN_CONFIRM = 0.5       # m a can must be seen going away from a turning point before it counts
 CIRCLE_R_MAX = 2.5       # m; a circle fit larger than this is a lane
 CIRCLE_RES = 0.06        # m; rms distance of the positions from a fitted circle
 CIRCLE_COVER = 150       # deg of the circle seen before it counts as learned
-CAN_R_DEFAULT = 0.25     # m; can radius until the LiDAR has measured it
-ROBOT_R = 0.21           # m; waffle footprint radius
+CAN_R_MIN = 0.25         # m; the course trash can (models/trash_can mesh) is round, radius
+                         # 0.23 to 0.25 m up to robot height (wider only above 0.4 m: lid
+                         # rim and handles), so the LiDAR reading is about right
+ROBOT_R = 0.24           # m; waffle base, centre (wheel axle) to its far corner
 REACT_T = 0.3            # s of timing error allowed for (scan delay, control step, phase error)
-CLEAR_EXTRA = 0.10       # m added to every clearance
-WAIT_GAP = 0.20          # m between robot and can bodies when the can passes a robot standing
+CLEAR_EXTRA = 0.05       # m added to every clearance
+WAIT_GAP = 0.15          # m between robot and can bodies when the can passes a robot standing
                          # still (no timing error there: the can stays on its line or circle)
 WAIT_EXTRA = 0.10        # m; the wait spot is this much further out than that
 CROSS_LOOK = 4.0         # m of path ahead checked for a can's swept area
@@ -156,6 +145,7 @@ CROSS_SEARCH = 40.0      # s of start times searched
 LEARN_MAX = 40.0         # s waited for a full cycle before using the partial pattern
 TAKE_BEST_AFTER = 60.0   # s waited with no safe window before taking the best one there is
 CROSS_CHECK_GAP = 0.3    # s between crossing checks while waiting
+TIGHT_GAP = 0.12         # m between bodies accepted when no window has the full clearance
 BAND_COST_IN = 50.0      # extra A* cost per cell where the robot can not stand (closer than
                          # wclr): the path keeps that stretch short and finds places to wait
 BAND_COST = 4.0          # extra A* cost per cell on a learned can's line, falling to 0 at its
@@ -169,8 +159,6 @@ TILT_TIME = 0.3          # s tilted before it counts
 LEVEL_TIME = 1.0         # s level again before relocalizing
 TILT_BACK_AFTER = 2.0    # s still tilted: back off (stuck on a low shelf)
 TILT_BACK_TIME = 2.0     # s of backing off per try
-JOLT_ACC = 15.0          # m/s^2 of sideways or forward acceleration: a likely contact (the
-                         # robot's own starts and stops read up to about 9 in Gazebo)
 
 MOVES = [(-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
          (-1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)),
@@ -187,6 +175,13 @@ def yaw_from_quat(q):
 
 def disc(r):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+
+
+def clean_walls(occ):
+    """One isolated occupied pixel is map noise and can close a doorway once inflated."""
+    n = cv2.filter2D(occ.astype(np.uint8), -1, np.ones((3, 3), np.float32),
+                     borderType=cv2.BORDER_CONSTANT)
+    return occ & (n > 1)
 
 
 def load_map(name):
@@ -219,11 +214,7 @@ class Planner:
     def __init__(self, occ, free, res, ox, oy):
         self.occ, self.res, self.ox, self.oy = occ, res, ox, oy
         self.h, self.w = occ.shape
-        # one isolated occupied pixel is map noise and can close a doorway once inflated
-        n = cv2.filter2D(occ.astype(np.uint8), -1, np.ones((3, 3), np.float32),
-                         borderType=cv2.BORDER_CONSTANT)
-        occ = occ & (n > 1)
-        walls = occ | ~free                          # unknown counts as wall
+        walls = clean_walls(occ) | ~free             # unknown counts as wall
         self.static_normal = cv2.dilate(walls.astype(np.uint8),
                                         disc(int(math.ceil(INFLATE / res)))).astype(bool)
         self.static_tight = cv2.dilate(walls.astype(np.uint8),
@@ -235,10 +226,7 @@ class Planner:
         soft = np.clip((SOFT_ZONE - d) / (SOFT_ZONE - INFLATE), 0.0, 1.0)
         self.base_cost = (1.0 + SOFT_WEIGHT * soft).astype(np.float32)
         self.cost = self.base_cost.ravel().tolist()
-        self.trail_mask = np.zeros((self.h, self.w), bool)
-        self.trail_extra = np.zeros((self.h, self.w), np.float32)
-        self.trail_block = None          # when set: the moving cans' areas are walls for A*
-        self.band_extra = np.zeros((self.h, self.w), np.float32)
+        self.trail_block = None          # when set: moving cans' areas are walls for A* (detour)
         self.band_key = None
 
         self.hits = np.zeros((self.h, self.w), np.int16)
@@ -255,12 +243,16 @@ class Planner:
     def inside(self, r, c):
         return 0 <= r < self.h and 0 <= c < self.w
 
-    def add_scan(self, xs, ys, now):
-        """Add LiDAR hit points (map frame). Returns True if the obstacle layer changed."""
+    def cells(self, xs, ys):
+        """Rows and columns of the points that fall on the map."""
         rows = ((ys - self.oy) // self.res).astype(int)
         cols = ((xs - self.ox) // self.res).astype(int)
         ok = (rows >= 0) & (rows < self.h) & (cols >= 0) & (cols < self.w)
-        rows, cols = rows[ok], cols[ok]
+        return rows[ok], cols[ok]
+
+    def add_scan(self, xs, ys, now):
+        """Add LiDAR hit points (map frame). Returns True if the obstacle layer changed."""
+        rows, cols = self.cells(xs, ys)
         new = ~self.near_wall[rows, cols]
         rows, cols = rows[new], cols[new]
         before = self.hits >= OBST_HITS
@@ -277,10 +269,7 @@ class Planner:
 
     def force_obstacle(self, xs, ys, now):
         """Add hit points as obstacles directly, skipping the wall-gap and hit-count checks."""
-        rows = ((ys - self.oy) // self.res).astype(int)
-        cols = ((xs - self.ox) // self.res).astype(int)
-        ok = (rows >= 0) & (rows < self.h) & (cols >= 0) & (cols < self.w)
-        rows, cols = rows[ok], cols[ok]
+        rows, cols = self.cells(xs, ys)
         self.hits[rows, cols] = np.maximum(self.hits[rows, cols], OBST_HITS + 5)
         self.last_seen[rows, cols] = now
         self.set_obstacle_clearance(OBST_INFLATE)
@@ -315,25 +304,12 @@ class Planner:
         i = np.argmin((cand[:, 0] - r) ** 2 + (cand[:, 1] - c) ** 2)
         return int(cand[i, 0]), int(cand[i, 1])
 
-    def set_trail(self, pts):
-        """Cells near where moving cans have been cost TRAIL_COST more (not blocked: a can's
-        lane may be the only way through). Returns True if the cost map changed."""
-        extra = np.zeros((self.h, self.w), np.float32)
-        ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * int(math.ceil(TRAIL_R / self.res)) + 1,) * 2)
-        for turning, cost in ((False, TRAIL_COST_LANE), (True, TRAIL_COST)):
-            mask = np.zeros((self.h, self.w), np.uint8)
-            for x, y, k in pts:
-                r, c = self.to_cell(x, y)
-                if k == turning and self.inside(r, c):
-                    mask[r, c] = 1
-            if mask.any():
-                extra = np.maximum(extra, cost * cv2.dilate(mask, ker).astype(np.float32))
-        mask = extra > 0
-        if np.array_equal(extra, self.trail_extra):
-            return False
-        self.trail_mask, self.trail_extra = mask, extra
-        self.cost = (self.base_cost + np.maximum(extra, self.band_extra)).ravel().tolist()
-        return True
+    def grid_xy(self):
+        """Map coordinates of every cell centre (cached)."""
+        if getattr(self, '_xy', None) is None:
+            self._xy = np.meshgrid(self.ox + (np.arange(self.w) + 0.5) * self.res,
+                                   self.oy + (np.arange(self.h) + 0.5) * self.res)
+        return self._xy
 
     def set_band(self, models):
         """Extra cost around the lines and circles of learned cans (see BAND_COST).
@@ -348,57 +324,14 @@ class Planner:
         self.band_key = key
         extra = np.zeros((self.h, self.w), np.float32)
         if models:
-            ys = self.oy + (np.arange(self.h) + 0.5) * self.res
-            xs = self.ox + (np.arange(self.w) + 0.5) * self.res
-            X, Y = np.meshgrid(xs, ys)
+            X, Y = self.grid_xy()
             for m in models:
                 d = band_dist(m, X, Y)
                 e = BAND_COST * np.clip(1.0 - d / (m['clr'] + BAND_OUT), 0.0, 1.0)
                 e = e + BAND_COST_IN * (d < m['wclr'] + WAIT_EXTRA)
                 extra = np.maximum(extra, e.astype(np.float32))
-        self.band_extra = extra
-        self.cost = (self.base_cost + np.maximum(self.trail_extra, extra)).ravel().tolist()
+        self.cost = (self.base_cost + extra).ravel().tolist()
         return True
-
-    def zone_exit(self, path, start_idx, length=6.0, turning_only=False):
-        """Along the path ahead: (distance to the first cell in a moving can's area, distance
-        to where the path leaves it again), or None if the path does not enter one."""
-        travelled, enter = 0.0, None
-        for i in range(start_idx, len(path)):
-            if i > start_idx:
-                travelled += math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
-                if travelled > length:
-                    break
-            r, c = self.to_cell(*path[i])
-            inside = self.inside(r, c) and (self.trail_extra[r, c] >= TRAIL_COST if turning_only
-                                            else self.trail_mask[r, c])
-            if inside and enter is None:
-                enter = travelled
-            elif not inside and enter is not None:
-                return enter, travelled
-        return None if enter is None else (enter, travelled)
-
-    def on_trail(self, path, start_idx, length):
-        """True if the next `length` m of path go through the area of a can that keeps
-        turning, or run along a lane can's area for more than LANE_ALONG m (just crossing
-        a lane is fine: that is timed by DODGE)."""
-        travelled, along = 0.0, 0.0
-        for i in range(start_idx, len(path)):
-            step = 0.0
-            if i > start_idx:
-                step = math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
-                travelled += step
-                if travelled > length:
-                    break
-            r, c = self.to_cell(*path[i])
-            if self.inside(r, c):
-                if self.trail_extra[r, c] >= TRAIL_COST:
-                    return True
-                if self.trail_extra[r, c] > 0:
-                    along += step
-                    if along > LANE_ALONG:
-                        return True
-        return False
 
     def astar(self, start, goal):
         """A* with Euclidean heuristic (Lab 3), flat lists for speed. Returns cells or []."""
@@ -462,10 +395,7 @@ class Planner:
         xs = ox + np.outer(np.cos(angles), steps)
         ys = oy + np.outer(np.sin(angles), steps)
         ok = steps[None, :] < reach[:, None]
-        rows = ((ys[ok] - self.oy) // self.res).astype(int)
-        cols = ((xs[ok] - self.ox) // self.res).astype(int)
-        inside = (rows >= 0) & (rows < self.h) & (cols >= 0) & (cols < self.w)
-        rows, cols = rows[inside], cols[inside]
+        rows, cols = self.cells(xs[ok], ys[ok])
         marked = self.hits[rows, cols] > 0
         if not marked.any():
             return False
@@ -486,10 +416,6 @@ class Planner:
                 return travelled
         return None
 
-    def path_blocked(self, path, start_idx, length):
-        """True if any point of the next `length` metres of path is blocked."""
-        return self.blocked_ahead(path, start_idx, length) is not None
-
 
 class ScanMatcher:
     """Finds where a LiDAR scan fits the map best: every candidate pose is scored by the
@@ -497,9 +423,7 @@ class ScanMatcher:
     one is polished with Gauss Newton. Same idea as the drone code's ICP odometry, in 2D."""
 
     def __init__(self, occ, res, ox, oy, free=None):
-        n = cv2.filter2D(occ.astype(np.uint8), -1, np.ones((3, 3), np.float32),
-                         borderType=cv2.BORDER_CONSTANT)
-        walls = occ & (n > 1)
+        walls = clean_walls(occ)
         self.res, self.ox, self.oy = res, ox, oy
         self.h, self.w = walls.shape
         self.dist = (cv2.distanceTransform((~walls).astype(np.uint8), cv2.DIST_L2, 5) * res).astype(np.float32)
@@ -507,7 +431,6 @@ class ScanMatcher:
         self.gy = cv2.Sobel(self.dist, cv2.CV_32F, 0, 1, ksize=3) / (8.0 * res)
         # places the robot can stand, for the whole map search (free, 0.2 m from walls)
         self.places = np.zeros((0, 2))
-        self.global_second = 0.0
         if free is not None:
             room = cv2.distanceTransform((~occ).astype(np.uint8), cv2.DIST_L2, 5) * res
             k = max(1, int(round(GLOBAL_STEP / res)))
@@ -574,7 +497,7 @@ class ScanMatcher:
                 cands.append((float(score[i]), float(px[i]), float(py[i]), float(th)))
         cands.sort(reverse=True)
         keep = []
-        for sc, x, y, th in cands:                 # distinct places only
+        for _, x, y, th in cands:                  # distinct places only
             if all(math.hypot(x - q[0], y - q[1]) > 1.0 for q in keep):
                 keep.append((x, y, th))
             if len(keep) == GLOBAL_KEEP:
@@ -586,13 +509,12 @@ class ScanMatcher:
         fits.sort(key=lambda f: -f[3])
         best = fits[0]
         others = [f[3] for f in fits[1:] if math.hypot(f[0] - best[0], f[1] - best[1]) > 1.0]
-        self.global_second = others[0] if others else 0.0
         if others and best[3] - others[0] < GLOBAL_MARGIN:
             return None
         return best
 
     def refine(self, x, y, th, lx, ly):
-        for it in range(15):
+        for _ in range(15):
             c, s = math.cos(th), math.sin(th)
             d, gx, gy = self.sample(x + c * lx - s * ly, y + s * lx + c * ly)
             w = (d < 0.25).astype(np.float64)
@@ -611,7 +533,6 @@ class MovingTracker:
 
     def __init__(self):
         self.tracks = []            # dicts: x, y, vx, vy, t, n, ...
-        self.old_trails = []        # trails of tracks no longer seen
         self.next_id = 0
         self.patterns = []          # learned motion of each moving can (see feed)
         self.next_pid = 0
@@ -633,10 +554,11 @@ class MovingTracker:
         return [g for g in out if len(g) >= 3 and
                 math.hypot(xs[g[0]] - xs[g[-1]], ys[g[0]] - ys[g[-1]]) < TRACK_MAX_SIZE]
 
-    def update(self, xs, ys, t, sx=None, sy=None):
+    def update(self, xs, ys, t, sx=None, sy=None, tw=None):
         """xs, ys: new beam ends in odom, in beam order. Returns a mask of the beam ends that
         belong to moving tracks (kept out of the static obstacle layer)."""
         moving_mask = np.zeros(len(xs), dtype=bool)
+        tw = t if tw is None else tw
         cents, wids = [], []
         gs = self.groups(xs, ys)
         for g in gs:
@@ -682,11 +604,10 @@ class MovingTracker:
                 den = float((tc * tc).sum())
                 tr['vx'] = float((tc * (hx - hx.mean())).sum() / den)
                 tr['vy'] = float((tc * (hy - hy.mean())).sum() / den)
-                tr['tm'] = t + float(ht.mean())      # the fitted velocity belongs here
-                self.fit_turn(tr, t)
             sp = math.hypot(tr['vx'], tr['vy'])
             hl = tr.setdefault('hl', [])
-            hl.append((t, cx, cy))
+            hl.append((t, cx, cy, tw))
+            tr['tw'] = tw
             while hl and t - hl[0][0] > SLOW_WINDOW:
                 hl.pop(0)
             span = hl[-1][0] - hl[0][0]
@@ -705,54 +626,23 @@ class MovingTracker:
                 tr['ux'], tr['uy'] = tr['vx'] / sp, tr['vy'] / sp
             if self.is_moving(tr, t):
                 moving_mask[gs[best]] = True
-                tr['trail'].append((t, cx, cy, abs(tr['w']) > TURNING))
-                self.feed(tr, t, wids[best])
-            tr['trail'] = [q for q in tr['trail']
-                           if t - q[0] < (TRAIL_TIME_TURN if q[3] else TRAIL_TIME)]
+                self.feed(tr, t, wids[best], tw)
         for j, (cx, cy) in enumerate(cents):
             if j not in used:
                 self.tracks.append({'x': cx, 'y': cy, 'vx': 0.0, 'vy': 0.0, 't': t, 'n': 1,
                                     'id': self.next_id, 'smax': 0.0, 'ux': 1.0, 'uy': 0.0,
-                                    'mt': -1e9, 'hist': [(t, cx, cy)], 'hd': [], 'w': 0.0,
-                                    'tm': t, 'trail': []})
+                                    'mt': -1e9, 'hist': [(t, cx, cy)]})
                 self.next_id += 1
-        # a track no longer seen is dropped, but its trail is kept for planning
+        # a track no longer seen is dropped (its can's pattern stays)
         for tr in self.tracks:
-            if t - tr['t'] >= TRACK_FORGET and tr['trail']:
-                self.old_trails.append(tr['trail'])
             if t - tr['t'] >= TRACK_FORGET and tr.get('pid') is not None:
                 p = self.pattern(tr['pid'])
                 if p is not None and p['tid'] == tr['id']:
-                    p['lost'] = (tr['t'], tr['x'], tr['y'], p['dir'])   # out of view
+                    p['lost'] = (tr['t'], tr['x'], tr['y'], p['dir'], tr.get('tw', tr['t']))
                     p['tid'] = None
         self.patterns = [p for p in self.patterns if t - p['seen'] < PAT_FORGET]
-        self.old_trails = [[q for q in tr if t - q[0] < (TRAIL_TIME_TURN if q[3] else TRAIL_TIME)]
-                           for tr in self.old_trails]
-        self.old_trails = [tr for tr in self.old_trails if tr]
         self.tracks = [tr for tr in self.tracks if t - tr['t'] < TRACK_FORGET]
         return moving_mask
-
-    @staticmethod
-    def fit_turn(tr, t):
-        """Turn rate = slope of the heading over the last TURN_WINDOW s (a can going round
-        a circle turns steadily; one going back and forth turns 0, then flips)."""
-        sp = math.hypot(tr['vx'], tr['vy'])
-        if sp < SLOW_SPEED or (tr['smax'] > 0 and sp < 0.7 * tr['smax']):
-            tr['hd'], tr['w'] = [], 0.0               # slow or turning round: no steady turn
-            return
-        hd = tr['hd']
-        a = math.atan2(tr['vy'], tr['vx'])
-        if hd:
-            a = hd[-1][1] + wrap_angle(a - hd[-1][1])  # unwrap
-        hd.append((tr['tm'], a))
-        while hd and t - hd[0][0] > TURN_WINDOW:
-            hd.pop(0)
-        if len(hd) >= 3 and hd[-1][0] - hd[0][0] >= 0.6:
-            ht = np.array([q[0] for q in hd])
-            ha = np.array([q[1] for q in hd])
-            tc = ht - ht.mean()
-            w = float((tc * (ha - ha.mean())).sum() / (tc * tc).sum())
-            tr['w'] = max(-TURN_MAX, min(TURN_MAX, w))
 
     # ------------------------------------------------ learned motion patterns
     # Each moving can gets a pattern that outlives its track (the can leaves the LiDAR's
@@ -774,11 +664,17 @@ class MovingTracker:
     def lane_ends(self, p):
         """(low end, high end) along the axis from the turning points seen, None if not
         seen yet; and the extent seen so far."""
-        lo = [self.lane_s(p, q[1], q[2])[0] for q in p['revs'] if q[3] < 0][-3:]
-        hi = [self.lane_s(p, q[1], q[2])[0] for q in p['revs'] if q[3] > 0][-3:]
+        def ends(sign):
+            # turning points seen; one worked out from time out of view only when that end
+            # was never seen (a long time away can hide more than one trip)
+            seen = [q for q in p['revs'] if q[3] * sign > 0 and not q[4]]
+            return [self.lane_s(p, q[1], q[2])[0]
+                    for q in (seen or [q for q in p['revs'] if q[3] * sign > 0])][-6:]
+        lo, hi = ends(-1), ends(1)
         s = [self.lane_s(p, q[1], q[2])[0] for q in p['pts']] + lo + hi
-        return (float(np.mean(lo)) if lo else None, float(np.mean(hi)) if hi else None,
-                min(s), max(s))
+        # the furthest turning point seen (5 Hz scans only ever read an end short), and never
+        # short of a place the can was seen at (a can half hidden can look like it turned)
+        return (min(lo + s) if lo else None, max(hi + s) if hi else None, min(s), max(s))
 
     def find_pattern(self, x, y):
         best, bd = None, PAT_JOIN
@@ -797,7 +693,7 @@ class MovingTracker:
                 best, bd = p, d
         return best
 
-    def feed(self, tr, t, wid):
+    def feed(self, tr, t, wid, tw=None):
         """Add the newest position of a moving track to its can's pattern."""
         p = self.pattern(tr.get('pid'))
         if p is None:
@@ -810,30 +706,61 @@ class MovingTracker:
                 self.next_pid += 1
                 self.patterns.append(p)
             elif p['lost'] is not None and p['kind'] == 'lane':
-                self.infer_reversal(p, tr, t)
+                self.infer_reversal(p, tr, t, t if tw is None else tw)
             p['lost'] = None
             tr['pid'] = p['id']
         p['tid'], p['seen'] = tr['id'], t
-        p['pts'].append((t, tr['x'], tr['y']))
+        tw = t if tw is None else tw
+        p['pts'].append((t, tr['x'], tr['y'], tw))
+        p['now'] = (t, tr['x'], tr['y'], tr['vx'], tr['vy'], tw)     # newest sighting
         while p['pts'] and t - p['pts'][0][0] > PAT_KEEP:
             p['pts'].pop(0)
         # size: the widest view of the can (the visible arc is close to its diameter)
         p['wids'] = (p['wids'] + [wid])[-50:]
-        p['r'] = min(0.45, max(0.10, float(np.percentile(p['wids'], 90)) / 2.0 + 0.03))
+        p['r'] = max(CAN_R_MIN, min(0.60, float(np.percentile(p['wids'], 90)) / 2.0 + 0.03))
         p['vs'] = (p.get('vs', []) + [tr['smax']])[-50:]
-        p['v'] = float(np.median(p['vs']))
+        self.feed_clock(p, tr, t)
         kind, fit = self.classify(p)
-        if kind == 'circle':
+        if kind == 'circle' and fit is not None:      # no fit: too few or too short positions
             self.feed_circle(p, tr, t, fit)
         elif kind == 'lane':
             self.feed_lane(p, tr, t)
-        if (p['kind'] is None or p['last'] is None) and len(p['pts']) >= 8 and \
-                t - p.get('diag_t', -1e9) > 3.0:
-            p['diag_t'] = t                          # why a moving can has no pattern yet
-            n, span, lrms, R, res = p.get('diag', (len(p['pts']), 0.0, 0.0, 0.0, 0.0))
-            self.log.append('Can %d moving (%.2f m/s) but no pattern yet: %d positions, %.2f m '
-                            'long, spread %.3f m, circle fit R %.2f rms %.3f.'
-                            % (p['id'], p['v'], n, span, lrms, R, res))
+
+    def feed_clock(self, p, tr, t):
+        """Speed of the can in sim time and in wall time, from straight runs only (no turn
+        round inside the run). A can moved by a script on the wall clock (the course
+        dynamic_obstacles.py) has a steady wall speed while its sim speed follows the real
+        time factor; a can moved in sim time is the other way round. The steadier clock
+        is used to predict it."""
+        hl = tr.get('hl', [])
+        if len(hl) >= 6 and hl[-1][0] - hl[0][0] >= 1.5 and t - p.get('spd_t', -1e9) > 0.5:
+            xy = np.array([[q[1], q[2]] for q in hl])
+            path = float(np.hypot(*np.diff(xy, axis=0).T).sum())
+            net = float(np.hypot(*(xy[-1] - xy[0])))
+            dts, dtw = hl[-1][0] - hl[0][0], hl[-1][3] - hl[0][3]
+            if net > 0.25 and net >= 0.9 * path and dtw > 1e-3:
+                p['spd_t'] = t
+                p['spd'] = (p.get('spd', []) + [(net / dts, net / dtw)])[-40:]
+        sp = np.array(p.get('spd', []))
+        clock = p.get('clock', 'sim')
+        if len(sp) >= CLOCK_SAMPLES:
+            cv = sp.std(axis=0) / np.maximum(sp.mean(axis=0), 1e-6)
+            new = 'wall' if cv[1] < CLOCK_RATIO * cv[0] else \
+                ('sim' if cv[0] < CLOCK_RATIO * cv[1] else clock)
+            if new != clock:
+                self.log.append('Can %d keeps time with the %s clock (speed spread %.0f%% in sim '
+                                'time, %.0f%% in wall time).' % (p['id'], new, 100 * cv[0], 100 * cv[1]))
+                clock = new
+        p['clock'] = clock
+        if len(sp):
+            p['v_sim'] = float(np.median(sp[:, 0]))
+            p['v'] = float(np.median(sp[:, 1 if clock == 'wall' else 0]))
+        else:
+            p['v_sim'] = p['v'] = float(np.median(p['vs']))
+
+    def ptime(self, p, t, tw):
+        """A time in the can's own clock."""
+        return tw if p.get('clock') == 'wall' else t
 
     def feed_lane(self, p, tr, t):
         pts = np.array([[q[1], q[2]] for q in p['pts']])
@@ -854,35 +781,53 @@ class MovingTracker:
             p.update(last=None, dir=0, revs=[], learned=False)
         p['kind'], p['o'], p['u'] = 'lane', (float(m[0]), float(m[1])), (float(u[0]), float(u[1]))
         vs = tr['vx'] * u[0] + tr['vy'] * u[1]
-        if abs(vs) < 0.6 * p['v']:
+        if abs(vs) < 0.6 * p['v_sim']:
             return                                   # slowing at an end: direction unclear
         d = 1 if vs > 0 else -1
+        pend = p.get('pend')
+        if pend is not None:
+            # a turning point counts once the same track is seen going away from it for
+            # TURN_CONFIRM m; a can going out of view behind a door post can look like it
+            # turned, but then the track is lost first
+            q, qd, tid = pend
+            if tr['id'] != tid or d == qd:
+                p['pend'] = None
+            elif abs(self.lane_s(p, tr['x'], tr['y'])[0] - self.lane_s(p, q[1], q[2])[0]) > TURN_CONFIRM:
+                p['revs'] = (p['revs'] + [(q[0], q[1], q[2], qd, False)])[-10:]
+                p['pend'] = None
+                self.check_learned(p, t)
         if p['dir'] and d != p['dir'] and was == 'lane':
             # turned round: the turning point is the furthest point of the last few seconds
             rec = [q_ for q_ in p['pts'] if t - q_[0] < 4.0]
             ss = [self.lane_s(p, q_[1], q_[2])[0] for q_ in rec]
             k = int(np.argmax(ss)) if p['dir'] > 0 else int(np.argmin(ss))
-            p['revs'] = (p['revs'] + [(rec[k][0], rec[k][1], rec[k][2], p['dir'], False)])[-10:]
-            self.check_learned(p, t)
+            p['pend'] = (rec[k], p['dir'], tr['id'])
         p['dir'] = d
-        p['last'] = (t, tr['x'], tr['y'], d)
+        p['last'] = (t, tr['x'], tr['y'], d, tr.get('tw', t))
 
-    def infer_reversal(self, p, tr, t):
+    def infer_reversal(self, p, tr, t, tw):
         """The can left the view going one way and came back the other way: it turned
         round out of view. Equal time out and back gives where (the far end)."""
-        lt, lx, ly, ld = p['lost']
+        lt, lx, ly, ld, ltw = p['lost']
         u = p['u']
         vs = tr['vx'] * u[0] + tr['vy'] * u[1]
-        if not ld or abs(vs) < 0.6 * p['v'] or (1 if vs > 0 else -1) != -ld or t - lt > 30.0:
+        if not ld or abs(vs) < 0.6 * p['v_sim'] or (1 if vs > 0 else -1) != -ld or t - lt > 30.0:
             return
         s_exit = self.lane_s(p, lx, ly)[0]
         s_enter = self.lane_s(p, tr['x'], tr['y'])[0]
-        s_far = (s_exit + s_enter + ld * p['v'] * (t - lt)) / 2.0
+        gap = self.ptime(p, t, tw) - self.ptime(p, lt, ltw)     # time away, in the can's clock
+        s_far = (s_exit + s_enter + ld * p['v'] * gap) / 2.0
         if (ld > 0 and s_far < max(s_exit, s_enter) - 0.2) or \
                 (ld < 0 and s_far > min(s_exit, s_enter) + 0.2):
             return
+        if p['learned']:
+            # refine a known end only: a long time away can hide more than one trip
+            lo, hi, _, _ = self.lane_ends(p)
+            end = hi if ld > 0 else lo
+            if end is None or abs(s_far - end) > 1.0:
+                return
         xf, yf = p['o'][0] + s_far * u[0], p['o'][1] + s_far * u[1]
-        p['revs'] = (p['revs'] + [(lt + abs(s_far - s_exit) / max(p['v'], 0.05), xf, yf, ld, True)])[-10:]
+        p['revs'] = (p['revs'] + [(lt, xf, yf, ld, True)])[-10:]
         self.log.append('Can %d turned round out of view: far end of its lane worked out at '
                         '(%.2f, %.2f).' % (p['id'], xf, yf))
         p['dir'] = -ld
@@ -897,8 +842,9 @@ class MovingTracker:
             a = (p['o'][0] + lo * p['u'][0], p['o'][1] + lo * p['u'][1])
             b = (p['o'][0] + hi * p['u'][0], p['o'][1] + hi * p['u'][1])
             self.log.append('Learned can %d: lane (%.2f, %.2f) to (%.2f, %.2f), %.2f m/s, period '
-                            '%.1f s, radius %.2f m.' % (p['id'], a[0], a[1], b[0], b[1], p['v'],
-                                                        2 * (hi - lo) / max(p['v'], 0.05), p['r']))
+                            '%.1f s (%s clock), size %.2f m.'
+                            % (p['id'], a[0], a[1], b[0], b[1], p['v'], 2 * (hi - lo) / max(p['v'], 0.05),
+                               p.get('clock', 'sim'), p['r']))
 
     @staticmethod
     def classify(p):
@@ -911,10 +857,9 @@ class MovingTracker:
         m = P.mean(axis=0)
         Q = P - m
         ev, evec = np.linalg.eigh(np.cov(Q.T))
+        lane_rms = math.sqrt(max(float(ev[0]), 0.0))
         if float(np.ptp(Q @ evec[:, 1])) < LANE_MIN_SPAN:
             return p['kind'], None
-        lane_rms = math.sqrt(max(float(ev[0]), 0.0))
-        p['diag'] = (len(P), float(np.ptp(Q @ evec[:, 1])), lane_rms, 0.0, 0.0)
         A = np.column_stack((Q[:, 0], Q[:, 1], np.ones(len(Q))))
         sol = np.linalg.lstsq(A, -(Q ** 2).sum(axis=1), rcond=None)[0]
         cx, cy = -sol[0] / 2.0, -sol[1] / 2.0
@@ -924,7 +869,6 @@ class MovingTracker:
             R = math.sqrt(R2)
             res = float(np.sqrt(((np.hypot(Q[:, 0] - cx, Q[:, 1] - cy) - R) ** 2).mean()))
             fit = (float(cx + m[0]), float(cy + m[1]), R, res)
-            p['diag'] = p['diag'][:3] + (R, res)
             if R < CIRCLE_R_MAX and res < CIRCLE_RES and res < 0.5 * lane_rms:
                 return 'circle', fit
         if lane_rms < LANE_RMS:
@@ -940,7 +884,7 @@ class MovingTracker:
         # turning direction from the can's velocity about the centre
         z = (tr['x'] - cx) * tr['vy'] - (tr['y'] - cy) * tr['vx']
         p['w'] = math.copysign(p['v'] / max(R, 0.1), z)
-        p['last'] = (t, math.atan2(tr['y'] - cy, tr['x'] - cx))
+        p['last'] = (t, math.atan2(tr['y'] - cy, tr['x'] - cx), tr.get('tw', t))
         ang = np.degrees(np.arctan2([q[2] - cy for q in p['pts']], [q[1] - cx for q in p['pts']]))
         cover = 10 * len(set((ang // 10).astype(int).tolist()))
         if not p['learned'] and cover >= CIRCLE_COVER and len(p['pts']) >= 15:
@@ -948,116 +892,9 @@ class MovingTracker:
             self.log.append('Learned can %d: circle centre (%.2f, %.2f), radius %.2f m, %.2f rad/s, '
                             'size %.2f m.' % (p['id'], p['c'][0], p['c'][1], p['R'], p['w'], p['r']))
 
-    def pattern_tracks(self):
-        """Ids of tracks that belong to a fitted pattern (handled by the timed crossing)."""
-        return {p['tid'] for p in self.patterns
-                if p['kind'] is not None and p['last'] is not None and p['tid'] is not None}
-
-    def trails(self):
-        """Remembered positions of moving cans (odom), for the planner: (x, y, turning).
-        A trail counts as turning when most of it was recorded while turning."""
-        out = []
-        for trail in [tr['trail'] for tr in self.tracks] + self.old_trails:
-            if trail:
-                turning = sum(q[3] for q in trail) > 0.5 * len(trail)
-                out += [(q[1], q[2], turning) for q in trail]
-        return out
-
     @staticmethod
     def is_moving(tr, t):
         return tr['smax'] > SLOW_SPEED and t - tr['mt'] < MOVING_MEMORY
-
-    def moving(self, t):
-        """Moving tracks as straight line motions from time t: [(x, y, vx, vy, id)] in odom.
-        A track going steadily gives one line. A track slowing down or turning round (the
-        cans go back and forth) gives two: its lane direction both ways at its top speed."""
-        out = []
-        for tr in self.tracks:
-            if not self.is_moving(tr, t):
-                continue
-            sp = math.hypot(tr['vx'], tr['vy'])
-            if sp >= 0.7 * tr['smax']:
-                # the fitted velocity is from the middle of the window: turn it to now
-                a = math.atan2(tr['vy'], tr['vx']) + tr['w'] * (tr['t'] - tr['tm'])
-                o = (tr['x'], tr['y'], sp * math.cos(a), sp * math.sin(a), tr['id'], tr['w'])
-                out.append(at_time(o, max(0.0, t - tr['t'])))
-            else:
-                vx, vy = tr['smax'] * tr['ux'], tr['smax'] * tr['uy']
-                out.append((tr['x'], tr['y'], vx, vy, tr['id'], 0.0))
-                out.append((tr['x'], tr['y'], -vx, -vy, tr['id'], 0.0))
-        return out
-
-
-def predict(o, t):
-    """Where obstacle o = (x, y, vx, vy, id, turn rate) is after t s: constant speed and
-    constant turn rate (a straight line when the turn rate is 0)."""
-    x, y, vx, vy, w = o[0], o[1], o[2], o[3], o[5]
-    if abs(w) < 1e-3:
-        return x + vx * t, y + vy * t
-    s, a = math.hypot(vx, vy), math.atan2(vy, vx)
-    return (x + s / w * (math.sin(a + w * t) - math.sin(a)),
-            y - s / w * (math.cos(a + w * t) - math.cos(a)))
-
-
-def at_time(o, t):
-    """Obstacle o moved on by t s (position and heading)."""
-    x, y = predict(o, t)
-    a = math.atan2(o[3], o[2]) + o[5] * t
-    s = math.hypot(o[2], o[3])
-    return (x, y, s * math.cos(a), s * math.sin(a), o[4], o[5])
-
-
-def closest_pass(robot_xy, obstacles, horizon=DODGE_HORIZON, step=0.1, t0=0.0):
-    """Smallest distance over the next `horizon` s between the robot (robot_xy(t) gives its
-    position) and any predicted obstacle [(x, y, vx, vy, id, turn rate)]."""
-    best = float('inf')
-    for k in range(int(round(t0 / step)), int(horizon / step) + 1):
-        t = k * step
-        rx, ry = robot_xy(t)
-        for o in obstacles:
-            ox_, oy_ = predict(o, t)
-            best = min(best, math.hypot(ox_ - rx, oy_ - ry))
-    return best
-
-
-def choose_dodge(pose, path, idx, obstacles, rear_free, danger_r=DANGER_R,
-                 horizon=DODGE_HORIZON, in_zone=False):
-    """'go' if following the path stays clear of every moving obstacle; otherwise the safest
-    of stopping, backing away and going on. Returns (action, closest pass of that action)."""
-    x, y, yaw = pose
-    pts = path[idx:] if path else [(x, y)]
-    cum = [0.0]
-    for a, b in zip(pts, pts[1:]):
-        cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
-
-    def along(t):
-        s = DODGE_GO * t
-        for i in range(1, len(pts)):
-            if cum[i] >= s:
-                f = (s - cum[i - 1]) / max(cum[i] - cum[i - 1], 1e-9)
-                return (pts[i - 1][0] + f * (pts[i][0] - pts[i - 1][0]),
-                        pts[i - 1][1] + f * (pts[i][1] - pts[i - 1][1]))
-        return pts[-1]
-
-    if closest_pass(along, obstacles, horizon) >= danger_r:
-        return 'go', danger_r
-    # options compared on the future (from 0.5 s): the next moment is about the same for all
-    T0 = 0.5
-    go = closest_pass(along, obstacles, t0=T0)
-    stop = closest_pass(lambda t: (x, y), obstacles, t0=T0)
-    back = -1.0
-    if rear_free:
-        back = closest_pass(
-            lambda t: (x - DODGE_BACK * t * math.cos(yaw), y - DODGE_BACK * t * math.sin(yaw)),
-            obstacles, t0=T0)
-    if go >= danger_r and go >= max(stop, back) - 0.05:
-        return 'go', go                         # leaving its way: keep going
-    if in_zone and rear_free:
-        return 'back', back                     # never wait inside the area a can sweeps
-    if stop >= danger_r:
-        return 'stop', stop
-    return max([('go', go), ('stop', stop), ('back', back)], key=lambda o: o[1])
-
 
 def pat_predict(m, ts):
     """Positions (map) of a learned can m at the absolute times ts (array)."""
@@ -1072,10 +909,16 @@ def pat_predict(m, ts):
     return m['c'][0] + m['R'] * np.cos(th), m['c'][1] + m['R'] * np.sin(th)
 
 
+def pat_at(m, dts):
+    """Positions of a learned can dts seconds of sim time from now. A can that keeps
+    wall clock time is moved on by dts / RTF of its own clock."""
+    return pat_predict(m, m['now'] + np.asarray(dts, dtype=float) * m['scale'])
+
+
 def band_dist(m, xs, ys):
     """Distance from points to the line or circle a can sweeps (its centre's path)."""
     if m['kind'] == 'lane':
-        (ax, ay), (bx, by) = m['a'], m['b']
+        (ax, ay), (bx, by) = m.get('ba', m['a']), m.get('bb', m['b'])
         dx, dy = bx - ax, by - ay
         f = np.clip(((xs - ax) * dx + (ys - ay) * dy) / max(dx * dx + dy * dy, 1e-9), 0.0, 1.0)
         return np.hypot(xs - ax - f * dx, ys - ay - f * dy)
@@ -1116,7 +959,7 @@ def cross_margins(pts, cum, s_exit, models, now, taus, v, delay, dt=CROSS_DT):
     ry = np.interp(Sf, cum, pts[:, 1])
     out = np.full(len(taus), np.inf)
     for m in models:
-        cx, cy = pat_predict(m, now + ts)
+        cx, cy = pat_at(m, ts)
         d = np.hypot(rx - cx[None, :], ry - cy[None, :]) - m['clr']
         d[band_dist(m, rx, ry) >= m['wclr']] = np.inf   # far enough from the line whenever
         d[~live] = np.inf
@@ -1128,7 +971,7 @@ def traj_margin(xs, ys, ts, models, now):
     """Smallest (distance - clearance) to the learned cans along a robot trajectory."""
     best = np.inf
     for m in models:
-        cx, cy = pat_predict(m, now + ts)
+        cx, cy = pat_at(m, ts)
         d = np.hypot(xs - cx, ys - cy) - m['clr']
         d[band_dist(m, xs, ys) >= m['wclr']] = np.inf
         best = min(best, float(d.min()))
@@ -1167,13 +1010,8 @@ class Task2(Node):
         self.fit = 1.0                   # share of the newest scan's beams on mapped walls
         self.fit_low_since = None
         self.tracker = MovingTracker()
-        self.dodge_action = None
         self.clear_since = None
         self.lost_note_t = -1e9
-        self.trail_t = -1e9              # last trail cost update
-        self.trail_replan_t = -1e9
-        self.dodge_starts = []           # times dodges started (failed tries to get past)
-        self.avoid_until = -1e9          # moving cans' areas blocked for A* until then
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -1182,8 +1020,8 @@ class Task2(Node):
         self.goal = None
         self.path = []
         self.path_idx = 0
-        # IDLE, PLAN, WAIT, FOLLOW, YIELD, DODGE, ALIGN, BACKUP, RELOC,
-        # HOLD (wait spot before a learned can's area), CROSS, BACKOUT, TILT
+        # IDLE, PLAN, WAIT, FOLLOW, YIELD, ALIGN, BACKUP, RELOC,
+        # HOLD (wait spot outside a moving can's area), CROSS, BACKOUT, TILT
         self.state = 'IDLE'
         self.state_t = 0.0
         self.goal_t0 = 0.0
@@ -1198,6 +1036,7 @@ class Task2(Node):
         self.last_replan_t = -1e9
         self.old_path, self.old_idx = [], 0
 
+        self._wall = Clock(clock_type=ClockType.SYSTEM_TIME)
         self.init_cross_state()
         self.create_subscription(Imu, '/imu', self.imu_cb, 10)
         self.timer = self.create_timer(0.1, self.timer_cb)
@@ -1207,17 +1046,20 @@ class Task2(Node):
         """State of the timed crossing of learned cans and of the IMU checks."""
         self.cross_t = -1e9              # last crossing check while waiting
         self.cross_note = ''             # last waiting message (printed when it changes)
-        self.cross_count = 0
         self.cross_in = False
         self.hold_learned_t = None
         self.hold_gap = CROSS_CHECK_GAP
+        self.detour_tried = set()        # cans a way round was already looked for (this goal)
+        self.cross_dist, self.cross_prev = 0.0, None
+        self.cross_speeds = []           # measured average speed of past crossings (m/s)
+        self.rtf = 1.0                   # real time factor (sim s per wall s), measured
+        self.rtf_hist = []
         self.tilt = 0.0                  # rad, from /imu (0 if there is no IMU)
         self.tilt_since = None
         self.level_since = None
         self.tilt_pose = None
         self.tilt_backed = False
         self.resume_tilt = 'IDLE'
-        self.jolts = 0
         self.last_jolt_t = -1e9
 
     # ------------------------------------------------------------ callbacks
@@ -1228,6 +1070,21 @@ class Task2(Node):
         self.get_logger().info('Goal received (%.2f, %.2f, %.0f deg), %d in queue'
                                % (g[0], g[1], math.degrees(g[2]), len(self.goals)))
 
+    def wall_now(self):
+        if getattr(self, '_wall', None) is None:
+            return self.now()
+        return self._wall.now().nanoseconds * 1e-9
+
+    def update_rtf(self, now):
+        """Sim seconds per wall second over the last 5 s (cans may run on the wall clock)."""
+        w = self.wall_now()
+        h = self.rtf_hist
+        h.append((now, w))
+        while len(h) > 2 and h[-1][1] - h[0][1] > 5.0:
+            h.pop(0)
+        if h[-1][1] - h[0][1] > 0.5:
+            self.rtf = min(3.0, max(0.05, (h[-1][0] - h[0][0]) / (h[-1][1] - h[0][1])))
+
     def imu_cb(self, msg):
         q = msg.orientation
         roll = math.atan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y))
@@ -1236,10 +1093,12 @@ class Task2(Node):
         a = msg.linear_acceleration
         acc = math.hypot(a.x, a.y)
         now = self.now()
-        if acc > JOLT_ACC and now - self.last_jolt_t > 1.0:
+        if acc > SHOVE_ACC and now - self.last_jolt_t > 1.0:
+            # shoved: the odom frame no longer matches the world, so every static thing
+            # would look like it moved. Start the tracks again (patterns are kept).
             self.last_jolt_t = now
-            self.jolts += 1
-            self.get_logger().warn('IMU jolt %.1f m/s^2: likely contact (%d so far).' % (acc, self.jolts))
+            self.tracker.tracks = []
+            self.get_logger().warn('Shoved (IMU %.1f m/s^2): moving can tracks reset.' % acc)
 
     def amcl_cb(self, msg):
         c = msg.pose.covariance
@@ -1286,7 +1145,8 @@ class Task2(Node):
             ox_, oy_, oyaw = odo
             idx = np.nonzero(new)[0]
             mm = self.tracker.update(ox_ + r[idx] * np.cos(a[idx] + oyaw),
-                                     oy_ + r[idx] * np.sin(a[idx] + oyaw), self.now(), ox_, oy_)
+                                     oy_ + r[idx] * np.sin(a[idx] + oyaw), self.now(), ox_, oy_,
+                                     self.wall_now())
             moving_beam[idx[mm]] = True
 
         # whatever is right in front, kept for when the robot gets blocked
@@ -1313,13 +1173,7 @@ class Task2(Node):
         return self.get_clock().now().nanoseconds * 1e-9
 
     def pose(self):
-        try:
-            t = self.tf_buffer.lookup_transform('map', 'base_footprint', Time(),
-                                                timeout=Duration(seconds=0.0))
-        except Exception:
-            return None
-        p = t.transform.translation
-        return p.x, p.y, yaw_from_quat(t.transform.rotation)
+        return self.lookup('map', 'base_footprint')
 
     def lookup(self, target, source, stamp=None):
         try:
@@ -1342,30 +1196,6 @@ class Task2(Node):
         if self.fit_low_since is None:
             self.fit_low_since = now
         return now - self.fit_low_since > FIT_LOST_TIME
-
-    def moving_obstacles(self, now):
-        """Moving tracks in the map frame: [(x, y, vx, vy, id)]."""
-        mine = self.tracker.pattern_tracks()      # cans with a learned pattern are timed instead
-        tracks = [o for o in self.tracker.moving(now) if o[4] not in mine]
-        if not tracks:
-            return []
-        mo = self.lookup('map', 'odom')
-        if mo is None:
-            return []
-        c, s = math.cos(mo[2]), math.sin(mo[2])
-        return [(mo[0] + c * x - s * y, mo[1] + s * x + c * y, c * vx - s * vy, s * vx + c * vy, i, w)
-                for x, y, vx, vy, i, w in tracks]
-
-    def update_trail(self, now):
-        """Hand the remembered positions of moving cans (in map) to the planner as extra cost."""
-        pts = self.tracker.trails()
-        mo = self.lookup('map', 'odom') if pts else None
-        if mo is None:
-            pts = []
-        else:
-            c, s = math.cos(mo[2]), math.sin(mo[2])
-            pts = [(mo[0] + c * x - s * y, mo[1] + s * x + c * y, k) for x, y, k in pts]
-        return self.planner.set_trail(pts)
 
     def track_localization(self, now):
         """Remember map -> odom while AMCL is sure; report True once AMCL looks lost."""
@@ -1453,6 +1283,14 @@ class Task2(Node):
         self.planner.clear_obstacles()      # obstacles added with the wrong pose are junk
         return True
 
+    def reloc_then(self, now, resume):
+        """Relocalize; on success pause in RELOC, then go on in `resume`."""
+        if not self.relocalize(now):
+            return False
+        self.resume_state = resume
+        self.set_state('RELOC')
+        return True
+
     # ------------------------------------------------ timed crossing of learned cans
     def wall_along(self, x, y, ux, uy, max_d=6.0):
         """Distance from (x, y) along (ux, uy) to the first mapped wall (map frame)."""
@@ -1467,7 +1305,19 @@ class Task2(Node):
         """The cans with a fitted pattern, in the map frame, ready for pat_predict.
         A lane end not seen yet is put at the wall the can would run into (the widest the
         lane can be); such a can is not 'learned' and is only waited for."""
-        pats = [p for p in self.tracker.patterns if p['kind'] is not None and p['last'] is not None]
+        pats = []
+        for p in self.tracker.patterns:
+            if p['kind'] is not None and p['last'] is not None:
+                pats.append(p)
+            elif p['tid'] is not None and 'now' in p and now - p['now'][0] < 1.0:
+                # moving, no pattern yet: a lane along its velocity, reaching to the walls
+                # both ways (the widest it can be), so the robot never stands in its way
+                t, x, y, vx, vy, tw = p['now']
+                sp = math.hypot(vx, vy)
+                if sp > SLOW_SPEED:
+                    pats.append(dict(p, kind='lane', o=(x, y), u=(vx / sp, vy / sp), revs=[],
+                                     pts=[(t, x, y, tw)], last=(t, x, y, 1, tw), learned=False,
+                                     v=p['v'], clock=p.get('clock', 'sim')))
         if not pats:
             return []
         mo = self.lookup('map', 'odom')
@@ -1478,31 +1328,50 @@ class Task2(Node):
         def tf(x, y):
             return mo[0] + c * x - s * y, mo[1] + s * x + c * y
         out = []
+        wall = self.wall_now()
         for p in pats:
             m = {'id': p['id'], 'kind': p['kind'], 'v': p['v'], 'r': p['r'], 'learned': p['learned']}
-            m['clr'] = p['r'] + ROBOT_R + p['v'] * REACT_T + CLEAR_EXTRA
+            wclock = p.get('clock') == 'wall'
+            m['now'] = wall if wclock else now                 # now, in the can's clock
+            m['scale'] = 1.0 / self.rtf if wclock else 1.0     # its seconds per sim second
+            v_sim = p['v'] / m['scale']                        # speed in sim time, right now
+            m['v_sim'] = v_sim
+            m['clr'] = p['r'] + ROBOT_R + v_sim * REACT_T + CLEAR_EXTRA
             m['wclr'] = min(m['clr'], p['r'] + ROBOT_R + WAIT_GAP)
             if p['kind'] == 'lane':
                 lo, hi, smin, smax = self.tracker.lane_ends(p)
                 ox_, oy_ = tf(*p['o'])
                 ux, uy = c * p['u'][0] - s * p['u'][1], s * p['u'][0] + c * p['u'][1]
-                if lo is None:
-                    lo = smin - max(0.0, self.wall_along(ox_ + smin * ux, oy_ + smin * uy, -ux, -uy) - p['r'])
-                if hi is None:
-                    hi = smax + max(0.0, self.wall_along(ox_ + smax * ux, oy_ + smax * uy, ux, uy) - p['r'])
-                t0, lx, ly, d = p['last']
+                # an end not seen yet is put at the wall the can would run into (the widest the
+                # lane can be); an end worked out from time out of view is never past that wall
+                lo_w = smin - max(0.0, self.wall_along(ox_ + smin * ux, oy_ + smin * uy, -ux, -uy) - p['r'])
+                hi_w = smax + max(0.0, self.wall_along(ox_ + smax * ux, oy_ + smax * uy, ux, uy) - p['r'])
+                lo = lo_w if lo is None else max(lo, lo_w)
+                hi = hi_w if hi is None else min(hi, hi_w)
+                t0, lx, ly, d, tw0 = p['last']
+                t0 = tw0 if wclock else t0
                 m['a'] = (ox_ + lo * ux, oy_ + lo * uy)
                 m['b'] = (ox_ + hi * ux, oy_ + hi * uy)
                 m['L'] = max(hi - lo, 0.05)
                 m['last'] = (t0, self.tracker.lane_s(p, lx, ly)[0] - lo, d)
-                m['period'] = 2 * m['L'] / max(p['v'], 0.05)
+                m['period'] = 2 * m['L'] / max(v_sim, 0.05)       # sim seconds
+                # the band (where the robot must not stand) reaches past the measured ends:
+                # turning points read short (5 Hz scans, ends worked out from timing)
+                pad = LANE_END_PAD + v_sim * 0.2
+                m['ba'] = (ox_ + (lo - pad) * ux, oy_ + (lo - pad) * uy)
+                m['bb'] = (ox_ + (hi + pad) * ux, oy_ + (hi + pad) * uy)
             else:
                 m['c'], m['R'], m['w'] = tf(*p['c']), p['R'], p['w']
-                m['t0'], m['th0'] = p['last'][0], p['last'][1] + mo[2]
-                m['period'] = 2 * math.pi / max(abs(p['w']), 0.05)
-            # not seen for a long time: the timing may have drifted, look again first
-            if now - p['seen'] > max(20.0, 2.0 * m['period']):
-                m['learned'] = False
+                m['t0'] = p['last'][2] if wclock else p['last'][0]
+                m['th0'] = p['last'][1] + mo[2]
+                m['period'] = 2 * math.pi / max(abs(p['w']) / m['scale'], 0.05)
+            # a can not seen for a while is dropped: a partial pattern after 8 s (often a
+            # fake mover made by a shove), a learned one after 3 periods (30 s at least)
+            gone = now - p['seen']
+            if not p['learned'] and gone > PAT_PARTIAL_FORGET:
+                continue                         # never fitted and gone: likely not a can
+            if p['learned'] and gone > max(20.0, 2.0 * m['period']):
+                m['learned'] = False             # real can, timing old: wait to see it again
             out.append(m)
         return out
 
@@ -1539,7 +1408,11 @@ class Task2(Node):
         """Margins of crossing after each start time in taus, for a fast robot and a slow one."""
         pts, cum, s_wait, s_exit, inv = st
         hi = cross_margins(pts, cum, s_exit, inv, now, taus, CROSS_V_HI, 0.0)
-        lo = cross_margins(pts, cum, s_exit, inv, now, taus, CROSS_V_LO, self.turn_delay(pose, pts) + 0.3)
+        # the slow robot: the measured speed of past crossings when there are some
+        v_lo = CROSS_V_LO
+        if self.cross_speeds:
+            v_lo = min(CROSS_V_LO, max(0.10, 0.9 * float(np.median(self.cross_speeds))))
+        lo = cross_margins(pts, cum, s_exit, inv, now, taus, v_lo, self.turn_delay(pose, pts) + 0.3)
         return np.minimum(hi, lo)
 
     def back_margin(self, pose, inv, now):
@@ -1554,13 +1427,13 @@ class Task2(Node):
             self.get_logger().info(msg)
 
     def start_cross(self, why, inv, margin):
-        self.cross_count += 1
         self.get_logger().info('Crossing the area of can %s now (%s, margin %+.2f m over clearance '
                                '%s m).' % ('/'.join(str(m['id']) for m in inv), why, margin,
                                            '/'.join('%.2f' % m['clr'] for m in inv)))
         self.cross_note = ''
         self.cross_in = False
         self.cross_t = -1e9
+        self.cross_dist, self.cross_prev = 0.0, None
         self.set_state('CROSS')
 
     def cross_follow(self, pose, now):
@@ -1580,6 +1453,8 @@ class Task2(Node):
             return 'done'
         if learned and float(self.go_margins(pose, st, now, [0.0])[0]) >= 0.0:
             return None                  # the whole crossing is clear: keep going
+        if self.try_detour(pose, inv):
+            return 'done'                # a way round the can's area: no timing needed
         if s_wait < 0.08:
             self.drive(0.0, 0.0)
             self.set_state('HOLD')
@@ -1588,12 +1463,42 @@ class Task2(Node):
             return 'done'
         return max(0.05, 0.8 * s_wait)
 
+    def try_detour(self, pose, inv):
+        """Plan once with the area of each can in `inv` as a wall. A way round that is not
+        much longer (DETOUR_RATIO, DETOUR_EXTRA) is taken: no crossing, no timing. The
+        course says cans never block every way, so there often is one."""
+        key = tuple(sorted((m['id'], m['learned']) for m in inv))
+        if key in self.detour_tried:
+            return False
+        self.detour_tried.add(key)
+        P = self.planner
+        X, Y = P.grid_xy()
+        block = np.zeros((P.h, P.w), bool)
+        for m in inv:
+            block |= band_dist(m, X, Y) < m['wclr'] + WAIT_EXTRA
+        old_path, old_idx, old_block = self.path, self.path_idx, P.trail_block
+        old_len = self.remaining(old_path, old_idx)
+        P.trail_block = block if old_block is None else (old_block | block)
+        if self.plan(pose):
+            new_len = self.remaining(self.path, 0)
+            if new_len <= min(DETOUR_RATIO * old_len, old_len + DETOUR_EXTRA):
+                self.get_logger().info('Going round the area of can %s: %.1f m (was %.1f m).'
+                                       % ('/'.join(str(m['id']) for m in inv), new_len, old_len))
+                self.set_state('FOLLOW')
+                return True
+        P.trail_block = old_block
+        self.path, self.path_idx = old_path, old_idx
+        self.publish_path()
+        return False
+
     def inside_decide(self, pose, st, now):
         """The robot stands where the can passes (it showed up late, its pattern changed, or
         the path changed): finish the crossing or back out, whichever passes further away."""
         inv = st[4]
         go = float(self.go_margins(pose, st, now, [0.0])[0])
         back = self.back_margin(pose, inv, now) if self.rear_min > 0.35 else -np.inf
+        if not all(m['learned'] for m in inv) and self.rear_min > 0.35:
+            go = -np.inf                         # motion not learned: the margin means nothing
         if go >= 0.0 or go >= back - 0.05:
             self.start_cross('already inside its area', inv, go)
         else:
@@ -1664,13 +1569,22 @@ class Task2(Node):
         period = max(m['period'] for m in inv)
         k = max(1, min(len(mg), int(math.ceil(period / CROSS_TAU_STEP)) + 1))
         best = float(mg[:k].max())
-        tight = -min(m['clr'] - m['wclr'] for m in inv)     # passes at least WAIT_GAP apart
-        if mg[0] >= best - 0.05 and (mg[0] >= tight or now - self.hold_learned_t > 1.5 * period
-                                     or waited > TAKE_BEST_AFTER):
-            if mg[0] < tight:
-                self.get_logger().warn('No safe window for can %s: taking the best one there is '
-                                       '(margin %+.2f m).' % (ids, float(mg[0])))
-            self.start_cross('tight window' if mg[0] >= tight else 'best window', inv, float(mg[0]))
+        # Three levels when no window has the full clearance (bodies are the real can and
+        # robot sizes, so a pass above r + ROBOT_R does not touch):
+        #   tight: passes TIGHT_GAP apart, taken at the best moment of the period
+        #   late:  after 1.5 periods, the best moment if it still passes 0.03 m apart
+        #   last:  after TAKE_BEST_AFTER, the best moment anyway, so the goal is reached
+        tight = -min(m['clr'] - (m['r'] + ROBOT_R + TIGHT_GAP) for m in inv)
+        touch = -min(m['clr'] - (m['r'] + ROBOT_R + 0.03) for m in inv)
+        at_best = mg[0] >= best - 0.05
+        late = now - self.hold_learned_t > 1.5 * period and mg[0] >= touch
+        last = waited > TAKE_BEST_AFTER
+        if at_best and (mg[0] >= tight or late or last):
+            if mg[0] < touch:
+                self.get_logger().warn('No safe window for can %s in %.0f s: taking the best one '
+                                       'there is (margin %+.2f m).' % (ids, waited, float(mg[0])))
+            self.start_cross('tight window' if mg[0] >= tight else
+                             ('close window' if mg[0] >= touch else 'best window'), inv, float(mg[0]))
             return
         self.cross_note_once('Can %s: no safe window in the next %.0f s (best margin %+.2f m), '
                              'waiting.' % (ids, CROSS_SEARCH, float(mg.max())))
@@ -1690,21 +1604,28 @@ class Task2(Node):
                 self.cross_in = True
             if (self.cross_in and (st is None or st[2] > 0.02)) or \
                     (not self.cross_in and st is None and now - self.state_t > 5.0):
-                self.get_logger().info('Out of the can\'s area.')
+                took = max(now - self.state_t, 0.1)
+                if self.cross_dist > 0.5:
+                    self.cross_speeds = (self.cross_speeds + [self.cross_dist / took])[-5:]
+                self.get_logger().info('Out of the can\'s area (%.1f m in %.1f s, %.2f m/s).'
+                                       % (self.cross_dist, took, self.cross_dist / took))
                 self.progress_pose, self.progress_t = pose, now
                 self.set_state('FOLLOW')
                 return
         v, w = self.follow(pose)
         if self.front_min < FRONT_STOP:
+            # stop only for something unmapped right in front; a mapped wall beside the
+            # path (a door post) or the can further off must not slow the crossing down
             fx, fy = self.front_xy
-            near = fx.size and float(self.matcher.sample(fx, fy)[0].max()) < 2 * RELOC_HIT
-            if near:
-                v = min(v, 0.08)     # only a mapped wall beside the path (a door post): creep on
-            else:
+            close = np.hypot(fx - x, fy - y) < FRONT_STOP + 0.12 if fx.size else np.zeros(0, bool)
+            if close.any() and (self.matcher.sample(fx[close], fy[close])[0] > 2 * RELOC_HIT).any():
                 v = 0.0
                 if now - self.state_t > 25.0:
                     self.set_state('FOLLOW')              # something static: normal handling
                     return
+        if self.cross_prev is not None:
+            self.cross_dist += math.hypot(x - self.cross_prev[0], y - self.cross_prev[1])
+        self.cross_prev = (x, y)
         self.drive(v, w)
 
     def backout_step(self, pose, now):
@@ -1768,92 +1689,9 @@ class Task2(Node):
         self.get_logger().info('Level again: relocalizing.')
         self.tilt_since = None
         self.last_reloc_t = -1e9
-        if self.relocalize(now):
-            self.resume_state = 'PLAN'
-            self.set_state('RELOC')
-        else:
+        if not self.reloc_then(now, 'PLAN'):
             self.set_state('PLAN' if self.goal is not None and self.resume_tilt != 'IDLE' else 'IDLE')
         return True
-
-    def dodge_args(self, pose, path, idx):
-        """Horizon and 'inside an area' flag for choose_dodge. When the path ahead crosses
-        a can's area, look until the robot is out of it again (crossing a 1.3 m circle
-        takes 8 to 12 s; 3 s would say go when the crossing can not be finished)."""
-        P = self.planner
-        r, c = P.to_cell(pose[0], pose[1])
-        in_zone = bool(P.inside(r, c) and P.trail_extra[r, c] >= TRAIL_COST)   # turning cans only
-        horizon = DODGE_HORIZON
-        z = P.zone_exit(path, idx, turning_only=True)
-        if z is not None:
-            horizon = min(ZONE_HORIZON_MAX, max(DODGE_HORIZON, (z[1] + 0.3) / DODGE_GO))
-        return horizon, in_zone
-
-    def gate_closed(self, pose, path, idx, movers):
-        """True when the path is about to enter the area of a can that keeps turning while
-        that can is out of view (behind a wall it can come round the corner at any time)."""
-        z = self.planner.zone_exit(path, idx, turning_only=True)
-        if z is None or z[0] > ZONE_GATE:
-            return False
-        ex, ey = self.point_along(path, idx, z[0])
-        for m in self.pattern_models(self.now()):
-            if band_dist(m, np.array([ex]), np.array([ey]))[0] < m['clr'] + 1.0:
-                return False             # that can has a pattern: the crossing is timed
-        if not movers:
-            return True
-        # in view if a moving track is within 1.5 m of the area's entry along the path
-        ex, ey = self.point_along(path, idx, z[0])
-        return all(math.hypot(o[0] - ex, o[1] - ey) > 1.5 + T_AREA for o in movers)
-
-    @staticmethod
-    def point_along(path, idx, dist):
-        s = 0.0
-        for i in range(idx + 1, len(path)):
-            s += math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1])
-            if s >= dist:
-                return path[i]
-        return path[-1]
-
-    def start_dodge(self, act, dmin, movers):
-        self.drive(0.0, 0.0)
-        self.dodge_action = None
-        now = self.now()
-        self.dodge_starts = [t for t in self.dodge_starts if now - t < AVOID_WINDOW] + [now]
-        self.set_state('DODGE')
-        self.log_dodge(act, dmin, movers)
-
-    def try_avoid(self, pose, now, why):
-        """After repeated failed tries: treat every moving can's observed area as a wall and
-        plan round it. If there is no such way, go back to waiting for a gap."""
-        P = self.planner
-        if not P.trail_mask.any():
-            return False
-        P.trail_block = P.trail_mask.copy()
-        old_path, old_idx = self.path, self.path_idx
-        ok = self.plan(pose)
-        if ok:
-            self.avoid_until = now + AVOID_HOLD
-            self.get_logger().warn('%s: planned round the whole area the can was seen in '
-                                   '(%.1f m).' % (why, self.remaining(self.path, 0)))
-        else:
-            P.trail_block = None
-            self.path, self.path_idx = old_path, old_idx
-            self.get_logger().warn('%s, but there is no way round its area: waiting outside it '
-                                   'for a gap.' % why)
-        self.dodge_starts = []
-        return ok
-
-    def log_dodge(self, act, dmin, movers):
-        self.dodge_action = act
-        if not movers or movers[0][4] == -1:
-            self.get_logger().info('Waiting at the edge of the area of a can going round '
-                                   'until it is in view.')
-            return
-        m = max(movers, key=lambda o: math.hypot(o[2], o[3]))
-        what = {'stop': 'waiting for it to pass', 'back': 'backing away (out of its area)',
-                'go': 'going on (the safest choice)'}[act]
-        self.get_logger().info('Moving obstacle at (%.2f, %.2f), %.2f m/s, turning %.2f rad/s, on a '
-                               'collision course: %s (closest pass %.2f m).'
-                               % (m[0], m[1], math.hypot(m[2], m[3]), m[5], what, min(dmin, 9.99)))
 
     def drive(self, v, w):
         cmd = Twist()
@@ -1920,17 +1758,13 @@ class Task2(Node):
         rg, cg = P.to_cell(self.goal[0], self.goal[1])
         start, goal = P.nearest_free(rs, cs), P.nearest_free(rg, cg)
         if start is None or goal is None:
-            self.get_logger().warn(
-                'No free cell near the %s: robot (%.2f, %.2f), goal (%.2f, %.2f), '
-                'AMCL std %.2f m. Check the robot is localized (LiDAR matches walls).'
-                % ('robot' if start is None else 'goal', pose[0], pose[1],
-                   self.goal[0], self.goal[1], self.loc_std))
+            self.get_logger().warn('No free cell near the %s (AMCL std %.2f m).'
+                                   % ('robot' if start is None else 'goal', self.loc_std))
             return [], start, goal
         cells = P.astar(start, goal)
         if not cells:
-            self.get_logger().warn(
-                'A* found no path: robot (%.2f, %.2f), goal (%.2f, %.2f), AMCL std %.2f m.'
-                % (pose[0], pose[1], self.goal[0], self.goal[1], self.loc_std))
+            self.get_logger().warn('A* found no path: robot (%.2f, %.2f), goal (%.2f, %.2f), AMCL std '
+                                   '%.2f m.' % (pose[0], pose[1], self.goal[0], self.goal[1], self.loc_std))
         return cells, start, goal
 
     def remaining(self, path, idx):
@@ -1986,6 +1820,140 @@ class Task2(Node):
         v = min(v, 0.8 * dist_goal + 0.04)
         return v, w
 
+    # ------------------------------------------------------------ states
+    def idle_step(self, pose, now):
+        if self.goals:
+            self.goal = self.goals.pop(0)
+            self.planner.trail_block = None
+            self.detour_tried = set()
+            self.goal_t0 = now
+            self.fails = 0
+            self.cleared_all = False
+            self.set_state('PLAN')
+
+    def plan_step(self, pose, now):
+        self.drive(0.0, 0.0)
+        if self.plan(pose):
+            self.need_replan = False
+            self.blocked_since = None
+            self.progress_pose, self.progress_t = pose, now
+            self.set_state('FOLLOW')
+        else:
+            self.fails += 1
+            if self.fails >= 3 and not self.cleared_all:
+                # last try: forget every LiDAR obstacle; anything still there is seen again
+                self.get_logger().warn('Clearing all LiDAR obstacles and retrying.')
+                self.planner.clear_obstacles()
+                self.cleared_all, self.fails = True, 0
+                self.set_state('WAIT')
+            elif self.fails >= 3:
+                self.get_logger().error('Giving up on this goal.')
+                self.set_state('IDLE')
+            else:
+                self.set_state('WAIT')      # don't drive blind; retry in a moment
+
+    def wait_step(self, pose, now):
+        self.drive(0.0, 0.0)
+        if now - self.state_t > 1.0:
+            self.set_state('PLAN')
+
+    def backup_step(self, pose, now):
+        if now - self.state_t > 1.2 or self.rear_min < 0.25:
+            self.drive(0.0, 0.0)
+            self.set_state('PLAN')
+        else:
+            self.drive(-0.1, 0.0)
+
+    def follow_step(self, pose, now):
+        x, y, yaw = pose
+        # path end = the goal, or the closest free point if the goal is inside inflation
+        if math.hypot(self.path[-1][0] - x, self.path[-1][1] - y) < GOAL_TOL:
+            self.drive(0.0, 0.0)
+            self.set_state('ALIGN')
+            return
+
+        # a learned can's area ahead: go if the whole crossing is clear, else stop at
+        # the wait spot outside its area (HOLD) and time the crossing from there
+        cap = self.cross_follow(pose, now)
+        if cap == 'done':
+            return
+
+        # a new obstacle appeared; replan if it blocks the path ahead
+        if self.need_replan:
+            d = self.planner.blocked_ahead(self.path, self.path_idx, CHECK_AHEAD)
+            if d is None:
+                self.need_replan = False
+            elif d < NEAR_BLOCK or now - self.last_replan_t > REPLAN_MIN_GAP:
+                self.need_replan = False
+                if self.replan_on_the_move(pose, now, d):
+                    return
+
+        v, w = self.follow(pose)
+        if cap is not None:
+            v = min(v, cap)
+
+        if self.front_min < FRONT_STOP and v > 0.0:
+            v = 0.0
+            if self.blocked_since is None:
+                self.blocked_since = now
+            elif now - self.blocked_since > 2.0:
+                if self.loc_std > LOC_STD_MAX and now - self.last_reloc_t > RELOC_GAP:
+                    # blocked while AMCL is unsure: likely a wall we think is elsewhere
+                    if self.reloc_then(now, 'BACKUP'):
+                        return
+                n = self.planner.force_obstacle(*self.front_xy, now)
+                self.get_logger().warn(
+                    'Front blocked: marked %d LiDAR points ahead as an obstacle '
+                    '(AMCL std %.2f m), backing up and replanning.' % (n, self.loc_std))
+                self.set_state('BACKUP')
+                return
+        else:
+            self.blocked_since = None
+
+        moved = math.hypot(x - self.progress_pose[0], y - self.progress_pose[1])
+        turned = abs(wrap_angle(yaw - self.progress_pose[2]))
+        if moved > 0.10 or turned > 0.5:
+            self.progress_pose, self.progress_t = pose, now
+        elif now - self.progress_t > STUCK_TIME:
+            self.get_logger().warn('No progress, backing up and replanning.')
+            self.set_state('BACKUP')
+            return
+
+        self.drive(v, w)
+
+    def yield_step(self, pose, now):
+        # wait for an obstacle to clear the old path, or take the detour
+        self.drive(0.0, 0.0)
+        if self.planner.blocked_ahead(self.old_path, self.old_idx, CHECK_AHEAD) is not None:
+            self.clear_since = None
+        elif self.clear_since is None:
+            self.clear_since = now
+        if self.clear_since is not None and now - self.clear_since > YIELD_CLEAR_TIME:
+            self.clear_since = None
+            self.get_logger().info('Path clear again, continuing.')
+            self.path, self.path_idx = self.old_path, self.old_idx
+            self.publish_path()
+            self.need_replan = False
+            self.blocked_since = None
+            self.progress_pose, self.progress_t = pose, now
+            self.set_state('FOLLOW')
+        elif now - self.state_t > YIELD_TIME:
+            self.get_logger().info('Still blocked after %.0f s, taking the detour.' % YIELD_TIME)
+            self.set_state('PLAN')
+
+    def align_step(self, pose, now):
+        err = wrap_angle(self.goal[2] - pose[2])
+        if abs(err) < YAW_TOL:
+            self.drive(0.0, 0.0)
+            self.get_logger().info('Goal reached at (%.2f, %.2f) in %.1f s'
+                                   % (pose[0], pose[1], now - self.goal_t0))
+            self.set_state('IDLE')
+            return
+        turn = max(-MAX_ANG, min(MAX_ANG, 2.0 * err))
+        if abs(turn) < 0.25:
+            turn = math.copysign(0.25, turn)
+        self.drive(0.0, turn)
+
     # ------------------------------------------------------------ main loop
     def timer_cb(self):
         now = self.now()
@@ -1993,6 +1961,7 @@ class Task2(Node):
         if pose is None:
             self.drive(0.0, 0.0)          # no map pose: stop, never keep the last command
             return
+        self.update_rtf(now)
         while self.tracker.log:
             self.get_logger().info(self.tracker.log.pop(0))
         if self.state not in ('IDLE', 'RELOC') and self.tilt_step(pose, now):
@@ -2008,9 +1977,7 @@ class Task2(Node):
             return
         if lost and self.state != 'IDLE' and now - self.last_reloc_t > RELOC_GAP:
             self.drive(0.0, 0.0)
-            if self.relocalize(now):
-                self.resume_state = 'PLAN'
-                self.set_state('RELOC')
+            if self.reloc_then(now, 'PLAN'):
                 return
         if self.state != 'IDLE' and self.fit_lost(now):
             # the scan does not fit the map: the pose is wrong, so driving on it is blind
@@ -2019,244 +1986,13 @@ class Task2(Node):
                                        'AMCL std %.2f m): stopped, relocalizing.'
                                        % (100 * self.fit, self.loc_std))
                 self.lost_note_t = now
-            if now - self.last_reloc_t > RELOC_GAP_LOST and self.relocalize(now):
-                self.resume_state = 'PLAN'
-                self.set_state('RELOC')
+            if now - self.last_reloc_t > RELOC_GAP_LOST and self.reloc_then(now, 'PLAN'):
                 return
             self.drive(0.0, 0.4)            # a slow turn shows the matcher a new view
             return
 
-        if self.state == 'IDLE':
-            if self.goals:
-                self.goal = self.goals.pop(0)
-                self.dodge_starts = []
-                self.planner.trail_block = None
-                self.goal_t0 = now
-                self.fails = 0
-                self.cleared_all = False
-                self.set_state('PLAN')
-            return
-
-        if self.state == 'PLAN':
-            self.drive(0.0, 0.0)
-            if self.plan(pose):
-                self.need_replan = False
-                self.blocked_since = None
-                self.progress_pose, self.progress_t = pose, now
-                self.set_state('FOLLOW')
-            else:
-                self.fails += 1
-                if self.fails >= 3 and not self.cleared_all:
-                    # last try: forget every LiDAR obstacle; anything still there is seen again
-                    self.get_logger().warn('Clearing all LiDAR obstacles and retrying.')
-                    self.planner.clear_obstacles()
-                    self.cleared_all, self.fails = True, 0
-                    self.set_state('WAIT')
-                elif self.fails >= 3:
-                    self.get_logger().error('Giving up on this goal.')
-                    self.set_state('IDLE')
-                else:
-                    self.set_state('WAIT')      # don't drive blind; retry in a moment
-            return
-
-        if self.state == 'WAIT':
-            self.drive(0.0, 0.0)
-            if now - self.state_t > 1.0:
-                self.set_state('PLAN')
-            return
-
-        if self.state == 'BACKUP':
-            if now - self.state_t > 1.2 or self.rear_min < 0.25:
-                self.drive(0.0, 0.0)
-                self.set_state('PLAN')
-            else:
-                self.drive(-0.1, 0.0)
-            return
-
-        if self.state == 'FOLLOW':
-            x, y, yaw = pose
-            # path end = the goal, or the closest free point if the goal is inside inflation
-            if math.hypot(self.path[-1][0] - x, self.path[-1][1] - y) < GOAL_TOL:
-                self.drive(0.0, 0.0)
-                self.set_state('ALIGN')
-                return
-
-            # a moving can's area ahead: replan once in a while so A* can go round it
-            if now - self.trail_t > 1.0:
-                self.trail_t = now
-                self.update_trail(now)
-            if (now - self.trail_replan_t > TRAIL_REPLAN_GAP and
-                    self.planner.on_trail(self.path, self.path_idx, CHECK_AHEAD)):
-                self.trail_replan_t = now
-                old_path, old_idx = self.path, self.path_idx
-                old_len = self.remaining(old_path, old_idx)
-                if self.plan(pose):
-                    if abs(self.remaining(self.path, 0) - old_len) > 0.2:
-                        self.get_logger().info('Path ahead goes through a moving can\'s area: '
-                                               'replanned (%.1f m, was %.1f m).'
-                                               % (self.remaining(self.path, 0), old_len))
-                    self.set_state('FOLLOW')
-                else:
-                    self.path, self.path_idx = old_path, old_idx
-
-            # a learned can's area ahead: go if the whole crossing is clear, else stop at
-            # the wait spot outside its area (HOLD) and time the crossing from there
-            cap = self.cross_follow(pose, now)
-            if cap == 'done':
-                return
-
-            # a moving obstacle on a collision course: wait or back away until it has passed
-            if self.planner.trail_block is not None and now > self.avoid_until:
-                self.planner.trail_block = None          # areas may have moved: soft again
-            movers = self.moving_obstacles(now)
-            if self.gate_closed(pose, self.path, self.path_idx, movers):
-                self.start_dodge('stop', 0.0, [])
-                return
-            if movers:
-                hz, inz = self.dodge_args(pose, self.path, self.path_idx)
-                act, dmin = choose_dodge(pose, self.path, self.path_idx, movers,
-                                         self.rear_min > 0.35, DANGER_R, hz, inz)
-                if act != 'go':
-                    self.start_dodge(act, dmin, movers)
-                    if len(self.dodge_starts) >= AVOID_AFTER:
-                        if self.try_avoid(pose, now, 'Moving can in the way %d times'
-                                          % len(self.dodge_starts)):
-                            self.set_state('FOLLOW')
-                    return
-
-            # a new obstacle appeared; replan if it blocks the path ahead
-            if self.need_replan:
-                d = self.planner.blocked_ahead(self.path, self.path_idx, CHECK_AHEAD)
-                if d is None:
-                    self.need_replan = False
-                elif d < NEAR_BLOCK or now - self.last_replan_t > REPLAN_MIN_GAP:
-                    self.need_replan = False
-                    if self.replan_on_the_move(pose, now, d):
-                        return
-
-            v, w = self.follow(pose)
-            if cap is not None:
-                v = min(v, cap)
-
-            if self.front_min < FRONT_STOP and v > 0.0:
-                v = 0.0
-                if self.blocked_since is None:
-                    self.blocked_since = now
-                elif now - self.blocked_since > 2.0:
-                    if self.loc_std > LOC_STD_MAX and now - self.last_reloc_t > RELOC_GAP:
-                        # blocked while AMCL is unsure: likely a wall we think is elsewhere
-                        if self.relocalize(now):
-                            self.resume_state = 'BACKUP'
-                            self.set_state('RELOC')
-                            return
-                    n = self.planner.force_obstacle(*self.front_xy, now)
-                    self.get_logger().warn(
-                        'Front blocked: marked %d LiDAR points ahead as an obstacle '
-                        '(AMCL std %.2f m), backing up and replanning.' % (n, self.loc_std))
-                    self.set_state('BACKUP')
-                    return
-            else:
-                self.blocked_since = None
-
-            moved = math.hypot(x - self.progress_pose[0], y - self.progress_pose[1])
-            turned = abs(wrap_angle(yaw - self.progress_pose[2]))
-            if moved > 0.10 or turned > 0.5:
-                self.progress_pose, self.progress_t = pose, now
-            elif now - self.progress_t > STUCK_TIME:
-                self.get_logger().warn('No progress, backing up and replanning.')
-                self.set_state('BACKUP')
-                return
-
-            self.drive(v, w)
-            return
-
-        if self.state == 'HOLD':
-            self.hold_step(pose, now)
-            return
-
-        if self.state == 'CROSS':
-            self.cross_step(pose, now)
-            return
-
-        if self.state == 'BACKOUT':
-            self.backout_step(pose, now)
-            return
-
-        if self.state == 'DODGE':
-            movers = self.moving_obstacles(now)
-            r_need = DANGER_R_TIGHT if now - self.state_t > DODGE_RELAX_AFTER else DANGER_R
-            hz, inz = self.dodge_args(pose, self.path, self.path_idx)
-            act, dmin = ('go', float('inf')) if not movers else choose_dodge(
-                pose, self.path, self.path_idx, movers, self.rear_min > 0.35, r_need, hz, inz)
-            if act == 'go' and self.gate_closed(pose, self.path, self.path_idx, movers):
-                act, dmin = 'stop', 0.0
-            if act != 'go' and now - self.state_t > AVOID_WAIT:
-                if self.try_avoid(pose, now, 'Waited %.0f s for a moving can' % (now - self.state_t)):
-                    self.dodge_action = None
-                    self.progress_pose, self.progress_t = pose, now
-                    self.set_state('FOLLOW')
-                    return
-                self.state_t = now - DODGE_RELAX_AFTER     # keep the tight pass, count again
-            if act == 'go':
-                self.get_logger().info('Moving obstacle clear of the path (closest pass %.2f m), '
-                                       'continuing.' % min(dmin, 9.99))
-                self.dodge_action = None
-                self.blocked_since = None
-                self.progress_pose, self.progress_t = pose, now
-                self.set_state('FOLLOW')
-                return
-            if act != self.dodge_action:
-                self.log_dodge(act, dmin, movers)
-            if act == 'back':
-                self.drive(-DODGE_BACK, 0.0)
-            elif act == 'stop':
-                v, w = self.follow(pose)                # face the path while waiting
-                self.drive(0.0, w if abs(w) > 0.3 else 0.0)
-            else:                                        # going on is the least bad
-                v, w = self.follow(pose)
-                self.drive(v if self.front_min > FRONT_STOP else 0.0, w)
-            return
-
-        if self.state == 'YIELD':
-            # wait for a moving obstacle to clear the old path, or take the detour
-            movers = self.moving_obstacles(now)
-            if movers:
-                act, dmin = choose_dodge(pose, self.old_path, self.old_idx, movers, self.rear_min > 0.35)
-                if act == 'back':
-                    self.path, self.path_idx = self.old_path, self.old_idx
-                    self.start_dodge(act, dmin, movers)
-                    return
-            self.drive(0.0, 0.0)
-            if self.planner.path_blocked(self.old_path, self.old_idx, CHECK_AHEAD):
-                self.clear_since = None
-            elif self.clear_since is None:
-                self.clear_since = now
-            if self.clear_since is not None and now - self.clear_since > YIELD_CLEAR_TIME:
-                self.clear_since = None
-                self.get_logger().info('Path clear again, continuing.')
-                self.path, self.path_idx = self.old_path, self.old_idx
-                self.publish_path()
-                self.need_replan = False
-                self.blocked_since = None
-                self.progress_pose, self.progress_t = pose, now
-                self.set_state('FOLLOW')
-            elif now - self.state_t > YIELD_TIME:
-                self.get_logger().info('Still blocked after %.0f s, taking the detour.' % YIELD_TIME)
-                self.set_state('PLAN')
-            return
-
-        if self.state == 'ALIGN':
-            err = wrap_angle(self.goal[2] - pose[2])
-            if abs(err) < YAW_TOL:
-                self.drive(0.0, 0.0)
-                self.get_logger().info('Goal reached at (%.2f, %.2f) in %.1f s'
-                                       % (pose[0], pose[1], now - self.goal_t0))
-                self.set_state('IDLE')
-                return
-            turn = max(-MAX_ANG, min(MAX_ANG, 2.0 * err))
-            if abs(turn) < 0.25:
-                turn = math.copysign(0.25, turn)
-            self.drive(0.0, turn)
+        # one method per state: idle_step, plan_step, follow_step, hold_step, cross_step ...
+        getattr(self, self.state.lower() + '_step')(pose, now)
 
 
 def main(args=None):
