@@ -66,8 +66,8 @@ Saving the Task 1 map:
   obstacles. Cells a beam passes through are cleared, so moving cans leave no trail.
 * **Learned can motion.** LiDAR hits away from mapped walls are grouped and tracked.
   Each moving can gets a pattern that outlives its track: a lane (axis by PCA, both
-  turning ends, speed) or a circle (least squares fit, radius, turn rate). An end the
-  can turns at out of view is worked out from the time it was away.
+  turning ends, speed). An end the can turns at out of view is worked out from the
+  time it was away.
 * **Wait spot out of reach.** The robot stops where the can can not reach it: the
   can's line plus the measured can radius, the robot radius and a 0.20 m gap. No
   fixed distance; it never waits on the can's line of movement.
@@ -78,14 +78,14 @@ Saving the Task 1 map:
 * **Path shape.** A* gets an extra cost where the robot can not stand, so it crosses
   a lane square on and finds wait spots between crossings (a two stage crossing at
   the bottom left door, where the course lane ends inside the doorway).
-* **The can's own clock.** Each can's speed is measured in sim time and in wall time; the
-  steadier one is used (the course script moves the cans on a wall clock timer, and the
-  real time factor drifts). A lane end is only taken once the can is seen going away
-  from it, is never short of a place the can was seen, and never past the mapped wall.
+* **Wall clock timing.** The course script moves the cans on a wall clock timer while the
+  real time factor drifts, so predictions run on the wall clock with the measured RTF.
+  A lane end is only taken once the can is seen going away from it, is never short of a
+  place the can was seen, and never past the mapped wall.
 * **Go round first.** A lane ahead is planned round once with its area as a wall; the
   way round is taken if it is at most 1.5 times (and 6 m) longer.
-* **Recovery.** Scan to map fit check, whole map relocalization after a throw, IMU
-  tilt check (stop, back off a low shelf, relocalize once level).
+* **Recovery.** Scan to map fit check and whole map relocalization when AMCL is lost;
+  the moving can tracks restart after a hit seen by the IMU.
 
 ### Task 2 bonus: RRT* local replanner (`task2_bonus.py`)
 * Built on task2.py (the same moving can handling). When an obstacle blocks the global
@@ -118,8 +118,8 @@ Saving the Task 1 map:
 | Task | Result |
 |---|---|
 | Task 1 | House: 98.0 m^2 in 233 s, ending by itself. Test world of our own (about 117 m^2, 8 rooms): 118.0 m^2 by 299 s |
-| Task 2 | Course moving cans: goals in 68.5 s and 101.2 s, zero contacts |
-| Task 2 bonus | Course moving cans: goals in 74.5 s and 119.0 s, zero contacts; 5 RRT* replans (394 to 582 nodes, 0.25 to 0.40 s), rewiring shortened 4 of 5 |
+| Task 2 | Course moving cans: goals in 63.6 s, 106.2 s and 107.0 s, zero contacts |
+| Task 2 bonus | Course moving cans: goals in 79.3 s and 102.4 s, zero contacts; 7 RRT* replans (326 to 574 nodes, 0.23 to 0.37 s), rewiring shortened 5 of 7 |
 | Task 3 | All three balls in 182.4 s: red 0.06 m, blue 0.02 m, green 0.13 m off (0.10 m of the green error is the course map, `BUG_LOG.txt` Note 37) |
 
 Offline closed loop tests (our nodes, our map, ray cast LiDAR, contacts counted) are in

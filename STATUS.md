@@ -1,6 +1,6 @@
-# Project status (Dec 3, 2026, 23:00)
+# Project status (Dec 4, 2026, 00:15)
 
-Final files: task1 `ffe1ef69`, task2 `38e261e3`, task2_bonus `2d7823c7`,
+Final files: task1 `ffe1ef69`, task2 `cdf215fd`, task2_bonus `66295b59`,
 task3 `1439fff6`, map.yaml `37fa9fc1`, map.pgm `b35c4059` (see `MD5SUMS.txt`).
 Details of every bug and test: `BUG_LOG.txt`. Rules and grading:
 `PROJECT_INSTRUCTIONS.md`.
@@ -11,8 +11,8 @@ Details of every bug and test: `BUG_LOG.txt`. Rules and grading:
 |---|---|---|---|
 | Task 1 mapping | 36 | Done, video recorded | House: 98.0 m^2 in 233 s, ends by itself |
 | Task 1 bonus (unknown world) | +10 | Done as far as we can test | Test world of our own (8 rooms, about 117 m^2): 118.0 m^2 by 299 s; 310 s cap per world |
-| Task 2 moving cans | 18 | Done, video recorded | Course moving cans: 68.5 s and 101.2 s, zero contacts |
-| Task 2 bonus RRT* | +10 | Done, video recorded | 5 RRT* replans with rewiring and smoothing, zero contacts |
+| Task 2 moving cans | 18 | Done, video recorded | Course moving cans: 63.6 s, 106.2 s, 107.0 s, zero contacts (1857 lines after Change 43) |
+| Task 2 bonus RRT* | +10 | Done, video recorded | 7 RRT* replans with rewiring and smoothing, zero contacts |
 | Task 3 search | 36 | Done, video recorded | All three balls in 182.4 s; errors 0.02 to 0.13 m |
 | Task 3 speed bonus | +10/+5/+3 | Done | 182 s; ranked against the class |
 | Slides (5 to 7, PDF) | 20 | Next (Dec 4) | |

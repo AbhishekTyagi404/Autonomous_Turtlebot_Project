@@ -1497,6 +1497,41 @@ Tests:   Task 3 sim, course layout: route red room, top left room, top middle, t
 Status:  task3.py md5 1439fff6. Needs a Gazebo run.
 
 =========================================================
+CHANGE 43: Task 2 code trimmed (lane only, wall clock, no tilt recovery)
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 2, Task 2 bonus
+Reason:  task2.py was 2039 lines. Parts the graded setup never uses (the course
+         dynamic_obstacles.py moves two cans back and forth in lanes on a wall clock
+         timer) made it long and hard to read.
+Change:  task2.py:
+         1) Clean up: DETOUR_RATIO was defined twice with two meanings (both 1.5, so
+            no effect); the one for "wait instead of a long detour" is now
+            YIELD_RATIO. Shorter module notes and constant comments. The odom lookup
+            in scan_cb() passes the scan stamp (same fix as Bug 39 in Task 3).
+         2) Circle motion learning removed (classify, feed_circle and the circle
+            branches of find_pattern, pat_predict, band_dist, set_band and
+            pattern_models). A can's pattern is a lane.
+         3) The sim or wall clock choice per can removed: predictions run on the wall
+            clock (the course script's timer). Speeds are still measured in both
+            clocks; before the first straight run the wall speed is the sim speed
+            times the measured RTF.
+         4) Tilt recovery removed (tilt_step, the TILT state, roll and pitch from
+            /imu). The shove reset from /imu stays. Relocalization stays (Bug 21).
+         2039 -> 1857 lines. task2_bonus.py rebuilt as the new task2.py plus the same
+         RRT* additions as before (identical lines): 2332 -> 2150.
+Tests:   Harsh sim, course lanes on the wall clock with drifting RTF, both lanes, 4
+         phases each:
+           RTF 0.45 / 1.0 (16 runs): 0 contacts, closest gap 0.28 to 0.42 m, goals in
+           49 to 78 s (before 0 contacts, 0.25 to 0.45 m, 52 to 78 s)
+           RTF 0.6 / 0.8 (16 runs): 0 contacts, same goal times as before
+         task2_bonus.py, same harsh sim (16 runs): 0 contacts. RRT* test (20 seeds):
+         20/20 solved, same lengths as before (3.17 m mean).
+Status:  task2.py md5 cdf215fd, task2_bonus.py md5 66295b59. Needs Gazebo runs and
+         new videos of Task 2 and the bonus. Old files kept: task2 38e261e3,
+         task2_bonus 2d7823c7.
+
+=========================================================
 COURSE FACTS (README and Piazza)
 =========================================================
 * Points: Task 1 36 (85% coverage), Task 2 18, Task 3 36, slides 20. Bonus:
@@ -1625,6 +1660,14 @@ Dec 3   Task 3 (md5 1439fff6, Changes 40 to 42), spawn_objects:=true: all three 
 Dec 3   Task 1 house (md5 ffe1ef69), recorded: "Exploration complete: 98.0 m^2 mapped
           in 233 s"; map saved (298 x 210 at 0.05 m). Videos recorded of Task 1, Task 2,
           the bonus and Task 3, each with the final file (md5 checked in the VM).
+Dec 3   Task 2 (md5 cdf215fd, Change 43), course moving cans, static script stopped:
+          goals in 63.6 s (top right), 106.2 s (bottom left) and 107.0 s (middle); both
+          lanes learned on the wall clock (0.35 and 0.18 m/s, period 20.0 s); every
+          crossing in a safe window; contact counter: 0.
+Dec 3   Task 2 bonus (md5 66295b59, Change 43), course moving cans: goals in 79.3 s and
+          102.4 s; 7 RRT* local replans (326 to 574 nodes, 0.23 to 0.37 s), rewiring
+          shortened 5 of 7 (5.2 to 3.4 m, 4.7 to 3.7 m), each joined the global path;
+          contact counter (started 1796359182, before the run): 0.
 
 
 =========================================================

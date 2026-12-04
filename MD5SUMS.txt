@@ -1,6 +1,6 @@
 b35c40599211d6508c665f67b755261a  turtlebot3_gazebo/maps/map.pgm
 37fa9fc19b7699a15159ef9b885206ff  turtlebot3_gazebo/maps/map.yaml
 ffe1ef69d26ebef711bf4139847e697e  turtlebot3_gazebo/src/lab4/task1.py
-2d7823c736bb1277b1a8e0d4e8ef27ae  turtlebot3_gazebo/src/lab4/task2_bonus.py
-38e261e3a43c7317a7806083282e4938  turtlebot3_gazebo/src/lab4/task2.py
+66295b591199cb258786df0543f42480  turtlebot3_gazebo/src/lab4/task2_bonus.py
+cdf215fdf0aa00fbb50baec737ee1a2f  turtlebot3_gazebo/src/lab4/task2.py
 1439fff683584243b592a1066460812d  turtlebot3_gazebo/src/lab4/task3.py
