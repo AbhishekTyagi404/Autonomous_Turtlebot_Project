@@ -889,8 +889,8 @@ Gazebo:  With dynamic_obstacles_test.py: 3 of 3 goals (77.4, 110.3, 70.0 s),
          here (11% ...)", AMCL std 0.77 m, no clear relocalization.
 Status:  NOT good enough with the course cans. Causes: it waits 0.4 to 0.5 m
          from the lane line; 3 s look ahead against a 7 s crossing; it never
-         learns the can's cycle. Next design agreed to discuss first (see my
-         plan notes): learn each can's cycle and cross in a real
+         learns the can's cycle. Next design agreed to discuss first (see
+         STATUS.md): learn each can's cycle and cross in a real
          gap, wait 1 m from the swept area, IMU tilt and Veg style pose jump
          check, count /bumper_collisions in tests. File md5 ea48918e.
          Replaced by Change 24.
@@ -1210,6 +1210,293 @@ Status:  task3.py md5 9cac3a09. Needs a Gazebo run (spawn_objects:=true).
 
 
 =========================================================
+BUG 30: Task 3 red ball published on the cricket ball (1 m off)
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Symptom: Gazebo Dec 1, no moving cans: "RED ball at (-4.81, -2.00), std 0.050 m,
+         3 sightings"; the red ball is at (-5.0, -3.0), the orange cricket ball at
+         (-4.95, -2.0). The next run had red right (0.05 m off).
+Cause:   Red partly hidden behind the cricket ball: its blob looks small, so the camera
+         range reads long, and the bearing points at the visible edge. The ray then
+         grazes the cricket ball, which is the first LiDAR object on it. Its arc either
+         fitted as "ball shaped" (nearer LiDAR fits are trusted, as a partly hidden ball
+         only reads too far) or agreed with the long camera range within 25 percent.
+         Either way the sighting got the LiDAR noise (0.05 m), so 3 of them confirmed
+         red there. measure_ball() test, 300 camera spots, red partly hidden: 35 to 67
+         sightings (25 to 43 percent) landed on the cricket ball with a LiDAR fix.
+Fix:     measure_ball(): the LiDAR object must sit ON the camera ray: the mean signed
+         distance of its points from the ray, and a fitted circle centre, within
+         ON_RAY = 0.08 m. An object the ray only grazes is not used (camera only
+         sighting, wide noise; the closer look logic then gets a clear view).
+Tests:   Partly hidden views: 0 of 435 on the cricket ball (was 160). Clear views:
+         LiDAR used in 398 of 400 (was 400), mean error 1.6 cm (was 1.5 cm).
+         sim3.py with the cricket ball and the static can at (6.0, -0.45): red 1.1 to
+         3.7 cm off in 3 runs (220 s). Random ball layouts, 6 runs: all found in 71 to
+         218 s, errors under 1.5 cm. Course moving cans: same as Change 29.
+Status:  task3.py md5 3eb43d64. Needs a Gazebo run.
+
+
+=========================================================
+CHANGE 31: Task 3 publishes the best estimate of a ball it could not confirm
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Reason:  At the time limit or the end of the search, a ball seen but not confirmed
+         (fewer than 3 sightings, no LiDAR fix, or std over 0.10 m) was never
+         published, which scores the same as not finding it.
+Change:  task3.py: publish_balls(final=True) in DONE publishes such a ball too, with
+         "RED ball NOT confirmed: publishing the best estimate (x, y), std ..., n
+         sightings." A ball never seen is still not published.
+Test:    one camera only red sighting, then DONE: published (-5.10, -2.90) with the
+         warning. Normal runs: unchanged (all three confirmed first).
+Status:  task3.py md5 3eb43d64.
+
+
+=========================================================
+CHANGE 32: Task 2 bonus: shortcut smoothing of the RRT* path
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 2 bonus
+Change:  task2_bonus.py: RRTStar.smooth(): from each waypoint, jump to the furthest
+         later waypoint in free line of sight (collision check every 0.01 m on the
+         inflated grid). Applied to the RRT* path before it is joined to the global
+         path. The log line adds "smoothing X m".
+Tests:   20 seeds, same blocked stretch: RRT* 3.17 m with 11 waypoints, smoothed
+         3.12 m (3.06 to 3.20) with 4 waypoints; closest to the can centre 0.58 m;
+         smoothing adds no blocked point (2 grazes of the inflation margin come from
+         raw tree edges, as before). Corridor cases with no way round still fall
+         back to A*, as before.
+Status:  task2_bonus.py md5 8152a229. Needs a Gazebo run (static_obstacles:=true bonus:=true).
+
+=========================================================
+CHANGE 33: map pose from the latest AMCL correction plus odometry (all nav files)
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 2, Task 2 bonus, Task 3
+Reason:  Piazza @57: AMCL publishes at about 1 to 2 Hz while the moving cans run
+         (gaps 0.41 to 3.29 s); instructor: "Try using odom if amcl is giving you
+         issues". AMCL stamps map -> odom 1.0 s ahead (transform_tolerance in
+         params/amcl.yaml). After a longer gap, a direct TF lookup of map ->
+         base_footprint at the latest time returns odometry from the past.
+         Model of that TF behaviour with the @57 gaps, robot at 0.26 m/s: the pose is
+         behind the robot 20 percent of the time, 0.44 m at the 95th percentile, up to
+         0.60 m. task3.py used odometry only after a 2 s old correction.
+Change:  lookup() for any map pose: the LATEST map -> odom from AMCL composed with
+         odom -> frame at the wanted time (odometry is never stale). A direct lookup
+         only when map -> odom is not there yet. task2.py and task2_bonus.py:
+         tf_xyz() holds the old lookup; task3.py: odom_to_map() whenever map_odom is
+         known. Scans, ball sightings and relocalization use the same lookup.
+Tests:   No lag in the model above. Task 2 harsh sim (16 runs), relocalization,
+         whole map search, tilt, YIELD, static box, callback tests: identical output.
+         Task 3 sim (cricket ball, course cans) and the cricket ball test: identical.
+Status:  task2.py 1cbc4907, task2_bonus.py 13de7d31, task3.py 58afe439. Needs a Gazebo run.
+
+=========================================================
+CHANGE 34: Task 2 bonus rebuilt on the current task2.py (moving cans) + RRT*
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 2 bonus
+Reason:  Piazza (Dec 3): "Task 2 will be run with moving obstacles only." The old
+         task2_bonus.py (Change 22) had only the Bug 10 YIELD logic for moving cans.
+Change:  task2_bonus.py = task2.py (learned lanes and circles, can clock, go round
+         first, wait spots, timed crossing, relocalization, Change 33 pose) plus the
+         RRTStar class, local_replan(), /rrt_tree and /local_plan, and the RRT* first
+         replan_on_the_move() from Change 22 / 32. Moving cans stay out of the obstacle
+         layer, so RRT* replans around static or not yet learned obstacles on the
+         path, and the timed crossing handles learned cans.
+Tests:   RRT* tests: same as before (rooms: local replan 3.1 m, 0.62 to 0.70 m from
+         the can; corridors with no way round: A* fallback; 20 seeds RRT* 3.17 m
+         against RRT 3.22 m). Harsh moving can sim (16 runs): see Change 35.
+Status:  task2_bonus.py 2d7823c7. Needs a Gazebo run.
+
+
+=========================================================
+CHANGE 35: cross a lane between its middle and its ends
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 2, Task 2 bonus, Task 3 (shared code)
+Reason:  The route to the bottom left room in the sim map crossed the x = -2.5 lane in
+         its middle. At RTF 0.45 the can (about 0.77 m/s sim) passes the middle twice a
+         period, so no timing clears it: after 60 s the best moment was taken (margin
+         -0.17 to -0.40 m), with contacts in some runs (Change 29 limit). A first try
+         that made the ends cheapest crossed 0.1 m below a turning point read 0.13 m
+         short, and was hit twice at RTF 1.0.
+Change:  Planner.set_band(): inside a lane's area, extra A* cost per cell
+         BAND_COST_MID (20) x p, with p = 1 - |2f - 1| along the lane (f = 0 and 1 at
+         the ends), and p at least 0.6 within BAND_END_ZONE (0.5 m) of an end. The path
+         crosses where the can passes once a period and the end position does not
+         matter.
+Tests:   Harsh sim, both lanes, RTF 0.45 and 1.0, 4 phases each:
+           case                  before (Change 33)          now
+           x = -2.5, RTF 0.45    0 to 2 contacts, 102-126 s  0 contacts, 52-57 s
+           x = -2.5, RTF 1.0     0 contacts, 53-71 s         0 contacts, 58-69 s
+           x = 5, both RTFs      0 contacts                  0 contacts (same times)
+         task2_bonus.py: 16 of 16 runs 0 contacts. task3.py with the course cans: 0
+         contacts in 3 runs, 219 to 226 s (before 264 to 307 s, 2 contacts). Other
+         Task 2 tests: same output.
+Tried and dropped (Task 3): turning only through the arc with unseen floor at each
+         viewpoint. Spins 46 -> 40 s, search 220 -> 215 s: not worth the risk of a
+         missed ball.
+Status:  task2.py 38e261e3, task3.py 62e80ac3, task2_bonus.py 2d7823c7. Need Gazebo runs.
+
+=========================================================
+CHANGE 36: Task 1 frontier goals never across a wall; 310 s cap
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 1 (and the unknown world bonus)
+Reason:  Gazebo run on a test world of my own (test_world2.world: 13 x 10 m, 8 rooms, a
+         corridor, a 0.8 m door, an L shaped nook, pillars, a cabinet; about 117 m^2 of
+         floor; a test tool, not submitted): 113.4 m^2 at the 280 s cap. At 206 s the
+         robot stood at (2.62, -3.45) beside unknown floor on the OTHER side of a wall,
+         drove 16.8 m to another room, and at 264 s drove 13.4 m back to reach that floor
+         through its door. A second run of the same code: 110.6 m^2 at 279 s.
+Cause:   Goal cells were found by dilating the frontier labels 0.3 m with a plain image
+         dilation, which passes through a 0.15 m wall: a frontier in the next room gave
+         goals on this side of the wall.
+Change:  task1.py: grow(): the frontier is grown one cell at a time (4 neighbours) only
+         through cells that are not wall, for joining frontier pieces and for the goal
+         cells. MAX_TIME 280 to 310 s: the house ends by itself near 260 s, so the
+         unknown world can have 310 s and both still fit in 10 minutes (about 572 s).
+Tests:   Gazebo, test world (300 s cap version): 116.9 m^2 at 261 s, 118.0 m^2 at 299 s
+         (old: 110.6 to 113.4 m^2 at 279 s). Gazebo, house: "Exploration complete:
+         97.5 m^2 mapped in 262 s" (old: 98.9 m^2 in 259 s).
+Status:  task1.py md5 ffe1ef69.
+
+=========================================================
+NOTE 37: Task 3 green ball 0.13 m short in x comes from the course map
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Finding: Green spawns at (8.0, -5.0) (spawn_objects.py). Every run reads it near
+         (7.87, -5.00): 26 of 28 sightings had a LiDAR circle fit, std 0.01 m. So the
+         fit is steady and the offset is the same every time.
+Check 1: circle fit bias. Simulated LiDAR on a 0.15 m ball, 1 deg beams, 0.01 m
+         noise, 1 to 3 m away: the algebraic fit is off by 0.007 to 0.015 m. Not the
+         cause.
+Check 2: map against the world. The walls of house_closed.world (link poses from the
+         world state) were drawn at 0.01 m and the wall pixels of sync_classroom_map
+         were matched to them in small windows. Near green the map walls sit 0.10 m
+         west of the real walls; near blue 0.05 m; overall the map is about 0.7% short
+         in x. AMCL and the scan matcher place the robot against the map walls, so a
+         ball measured right relative to those walls comes out the same 0.10 m short.
+         This explains green (0.13 m) and blue (0.03 m).
+Decision: no code change. A fix would need ground truth from the world file, which
+         the graders could read as using the answer. Every team localizes on the same
+         map. The measured position is right relative to the map.
+Status:  task3.py unchanged (62e80ac3).
+
+=========================================================
+CHANGE 38: Task 3 end message; 540 s cap
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Reason:  After "All three balls found in 255.2 s" the node kept running until stopped by
+         hand, which looked like a hang. That is the design: in DONE the robot stands
+         still and republishes the three positions so they stay on the topics for the
+         grader. Nothing said so in the terminal.
+Change:  task3.py: one line after the result: "Search finished. The robot stays still
+         and keeps publishing the ball positions; press Ctrl+C to end the node."
+         MAX_TIME 600 to 540 s: Gazebo runs finish in about 255 s, so 9 minutes leaves
+         a wide margin for a slow run and still keeps all three tasks inside 20 minutes.
+Status:  task3.py md5 720f3b25.
+
+=========================================================
+BUG 39: Task 3 static can near the start read as a moving can
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3 (same line in task2.py and task2_bonus.py)
+Symptom: Gazebo run with spawn_objects:=true (static obstacles only). The trash can
+         in the start room never moved (checked in the video), but the log printed
+         "Inside the area of can 2 with the can coming: backing out (margin -0.28 m,
+         going on -inf m)" and then the same for can 7. The robot went GO -> BACKOUT
+         -> GO -> SCAN -> NEXT again and again around that can, with no ball found.
+         No "Learned" line: the can was taken as moving before any pattern was fitted.
+Cause:   scan_cb() put the new hits into the odom frame with
+         self.lookup('odom', frame) with no stamp, so it used the LATEST odometry, not
+         the odometry at the scan time. The scan is a little older than the newest
+         odometry. While the robot turns, a static can 1.4 m away lands 0.1 to 0.3 m
+         off, by an amount that changes with every scan. The tracker fitted a speed
+         above MOVING_SPEED (0.25 m/s) to those jumps and gave the can a lane that
+         reached the walls both ways. The robot stood inside that lane wherever it went.
+Change:  task3.py: the odom lookup in scan_cb() passes msg.header.stamp (the lookup
+         falls back to the latest transform when that time is not in the buffer).
+Tried and dropped: also asking a fast track to have travelled 0.08 to 0.15 m along
+         its velocity. It treats the symptom, a step jump still passes it, and it delayed
+         real movers (harsh sim, course cans, RTF 0.45: 3 or 4 grazes in 6 runs
+         against 2).
+Tests:   Task 3 sim (course cans and static cans, RTF 0.45 and 1.0, 8 runs): identical
+         to before (the sim has no TF delay, so the bug cannot show there). Needs a
+         Gazebo run.
+Status:  task3.py md5 28d1f835 (includes Change 38).
+
+=========================================================
+CHANGE 40: Task 3 without the moving can code (static obstacles only)
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Reason:  Instructor (Piazza, Dec 3): "Task 3 will be run with static obstacles." The
+         Task 2 moving can code added in Change 29 (about 1,000 lines) is not asked for
+         in Task 3, makes the file hard to read and grade, and was the source of Bug 39
+         (a static can read as moving, robot backing out again and again).
+Change:  task3.py is the version from before Change 29 (md5 1f1ab4b2) with every later
+         Task 3 fix put back: ON_RAY in measure_ball (Bug 30), publish the best
+         estimate at the end (Change 31), latest map -> odom with odometry at the
+         wanted time (Change 33), the "Search finished" line and the 540 s cap
+         (Change 38). Bug 39 is gone with the tracker. Two unused functions dropped:
+         order_tour (the shortest route order tried and dropped in Bug 18) and
+         grid_dijkstra_py (a pure Python copy of grid_dijkstra kept for checking).
+         Static cans are handled as before Change 29: LiDAR obstacle layer, A* around
+         them. 2517 -> 1401 lines.
+Tests:   Task 3 sim, cricket ball and the static can at (6.0, -0.45), 12 runs (course
+         layout at RTF 0.45 and 1.0, 8 random layouts): same times and errors as
+         28d1f835 in every run (220 s on the course layout, 71 to 218 s random), errors
+         0.2 to 3.7 cm, all found. pyflakes: no unused names.
+Status:  task3.py md5 1f5acf90. Needs a Gazebo run (spawn_objects:=true).
+
+=========================================================
+BUG 41: Task 3 red published 0.26 m off from camera only sightings
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Symptom: Gazebo run of Change 40 (recorded): "RED ball at (-4.84, -2.76), std 0.042 m,
+         11 sightings, 320.8 s"; red is at (-5.0, -3.0). Just before, the estimate was
+         "(-4.89, -2.88) n=10 lidar=0 std=0.08". Ten seconds after DONE the filter had
+         started again from LiDAR fixes: "(-4.93, -3.01) n=39 lidar=39 std=0.01".
+Cause:   The closer look saw red ten times by camera only, all from about the same
+         spot. Those sightings share the same range error, so the filter std fell to
+         0.08 m while the estimate sat 0.2 m off. The first LiDAR fix (0.25 m away)
+         passed the gate, was averaged in, and with n_lidar = 1 the ball counted as
+         confirmed at the wrong place.
+Fix:     BallFilter.update(): the first LiDAR fix replaces an estimate built from
+         the camera alone (start again from it). Confirmation still needs 3 sightings
+         and std under 0.10 m, so two more come after the reset.
+Tests:   Task 3 sim, 18 runs (course layout at RTF 0.45 and 1.0, 12 random layouts):
+         all found, times within 4 s of before, errors 0.1 to 3.5 cm.
+Status:  task3.py md5 2eca4226.
+
+=========================================================
+CHANGE 42: Task 3 visits the viewpoints in shortest route order
+=========================================================
+Date:    Dec 3, 2026
+Task:    Task 3
+Reason:  Gazebo runs: the robot drove past the door of the red room at the start, went
+         through the whole house, and came back to that door at the end ("checked
+         same room twice"). The viewpoints were visited in the order they were
+         chosen (most new floor per second), which jumps between far apart rooms.
+Change:  task3.py: the viewpoints are still chosen the same way, then put in shortest
+         route order (nearest neighbour, then 2-opt on real path lengths; order_tour,
+         as tried in Bug 18). The robot finishes each part of the house before the
+         next.
+Tests:   Task 3 sim, course layout: route red room, top left room, top middle, top
+         right, green room, no room twice; all three balls in 176 s (was 217 to 221 s)
+         in 4 of 4 runs. 20 random ball layouts: 13 to 282 s, mean 129 s (before:
+         mean 106 s). With the balls in random places the old order finds them
+         sooner on average; with the course spawns this order is 41 s faster and
+         drives no stretch twice. Chosen for the course spawns.
+Status:  task3.py md5 1439fff6. Needs a Gazebo run.
+
+=========================================================
 COURSE FACTS (README and Piazza)
 =========================================================
 * Points: Task 1 36 (85% coverage), Task 2 18, Task 3 36, slides 20. Bonus:
@@ -1217,6 +1504,11 @@ COURSE FACTS (README and Piazza)
   in Tasks 2 and 3; Task 2 time counts only collision free goals.
 * Task 1: 10 minutes IN TOTAL for both worlds (Piazza @54). Grading uses SIM TIME.
 * Task 2 goals come on /move_base_simple/goal. Trash cans never block all paths.
+* Piazza (Dec 3, Alexa Barron): "Task 2 will be run with moving obstacles only.
+  Task 3 will be run with static obstacles." So no static_obstacles.py in Task 2
+  grading (our tests stop it, Note 27), and no moving cans in Task 3.
+* Piazza @57: AMCL runs at 1 to 2 Hz with the moving cans; "Try using odom if amcl
+  is giving you issues" (Change 33).
 * All 3 tasks together under 20 minutes. Relative paths only. Full README:
   PROJECT_INSTRUCTIONS.md.
 
@@ -1309,14 +1601,37 @@ Dec 1   Task 2 run (Change 25, md5 0556c08d) with the course cans, RTF about 0.4
           learned, 3 timed crossings (6.1 to 6.4 s each), no hit, no Shoved.
 Dec 1   Task 2 run (Change 26, md5 c9281b40), static script stopped (Note 27):
           top right goal 56.7 s, bottom left goal 119.0 s, zero contacts.
+Dec 3   Task 1 on test_world2 (Change 36): 118.0 m^2 of about 117 m^2 by 299 s;
+          house 97.5 m^2 in 262 s, ends by itself.
+Dec 3   Task 1 house, final task1.py (md5 ffe1ef69): "Exploration complete: 97.7 m^2
+          mapped in 249 s".
+Dec 3   Task 2 (md5 38e261e3), course moving cans, static script stopped: top right
+          goal 68.5 s, bottom left goal 101.2 s, all crossings in safe windows, zero
+          contacts.
+Dec 3   Task 2 bonus (md5 2d7823c7), course moving cans: goals in 74.5 s and 119.0 s,
+          zero contacts; 5 RRT* local replans (394 to 582 nodes, 0.25 to 0.40 s), rewiring
+          shortened 4 of 5 (4.4 to 4.0 m, 3.0 to 2.6 m), smoothing 3.0 to 2.9 m once; each
+          rejoined the global path. (An earlier try was touched: the static script had
+          started after pkill ran; terminal 2 now waits for it first.)
+Dec 3   Task 3 (md5 62e80ac3), spawn_objects:=true (static obstacles, as graded): all
+          three balls in 255.2 s; blue (6.97, -0.71) 0.03 m, green (7.84, -5.01) 0.16 m,
+          red (-4.96, -3.03) 0.05 m (37 sightings, not on the cricket ball: Bug 30 fix
+          holds). No moving can learned (no false movers).
+Dec 3   Task 3 (md5 1439fff6, Changes 40 to 42), spawn_objects:=true: all three balls
+          in 182.4 s (before 255 to 321 s). Red room first (red at 57.3 s), then the
+          house in one sweep; blue (7.00, -0.68) 0.02 m, green (7.86, -5.01) 0.14 m
+          (map, Note 37), red (-4.94, -3.00) 0.06 m. Topics: red (-4.943, -2.993),
+          green (7.869, -5.000), blue (6.986, -0.681). No moving can lines.
+Dec 3   Task 1 house (md5 ffe1ef69), recorded: "Exploration complete: 98.0 m^2 mapped
+          in 233 s"; map saved (298 x 210 at 0.05 m). Videos recorded of Task 1, Task 2,
+          the bonus and Task 3, each with the final file (md5 checked in the VM).
 
 
 =========================================================
 TO DO (see STATUS.md)
 =========================================================
-* Task 2: third goal and the video (static script stopped, Note 27).
-* Gazebo: task2.py bbf9f3f8 (Bug 28) and task3.py 9cac3a09 (Change 29).
-* Presentation: one page diagram of the moving can logic; trim task2.py further.
-* Task 3: green 0.13 to 0.17 m short in x; target under 200 s.
-* Videos: Task 2 with the course cans, Task 3. Slides, walkthroughs, packing
-  (dynamic_obstacles_test.py never in the zip).
+* Slides (5 to 7, PDF): pipeline per task, the moving can logic, RRT* replans,
+  Task 3 accuracy (Note 37), results table.
+* Code walkthrough notes for the presentation.
+* Final package: map.pgm, map.yaml, task1.py, task2.py, task2_bonus.py, task3.py
+  only (test tools such as dynamic_obstacles_test.py never in the zip).

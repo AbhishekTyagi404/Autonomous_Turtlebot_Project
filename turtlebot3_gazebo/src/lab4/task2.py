@@ -152,6 +152,8 @@ BAND_COST = 4.0          # extra A* cost per cell on a learned can's line, falli
                          # clearance + BAND_OUT: the path crosses square on, keeps away from
                          # the line, and has spots outside the area to wait at where it can
 BAND_OUT = WAIT_EXTRA + 0.15
+BAND_COST_MID = 20.0     # extra A* cost per cell inside a lane's area at its middle, 0 near its ends
+BAND_END_ZONE = 0.5      # m; this close to a lane end costs 0.6 x BAND_COST_MID (end position unsure)
 
 # IMU: tilt (hit, or driving onto something low the LiDAR can not see) and jolts
 TILT_MAX = math.radians(6)
@@ -328,7 +330,19 @@ class Planner:
             for m in models:
                 d = band_dist(m, X, Y)
                 e = BAND_COST * np.clip(1.0 - d / (m['clr'] + BAND_OUT), 0.0, 1.0)
-                e = e + BAND_COST_IN * (d < m['wclr'] + WAIT_EXTRA)
+                inside = d < m['wclr'] + WAIT_EXTRA
+                e = e + BAND_COST_IN * inside
+                if m['kind'] == 'lane':
+                    # a can passes the middle of its lane twice a period and an end only once
+                    # (it turns there): crossing near an end leaves a much longer gap
+                    (ax, ay), (bx, by) = m['a'], m['b']
+                    dx, dy = bx - ax, by - ay
+                    f = np.clip(((X - ax) * dx + (Y - ay) * dy) / max(dx * dx + dy * dy, 1e-9), 0.0, 1.0)
+                    # and the last BAND_END_ZONE m before an end are avoided too: the turning point
+                    # is read a little short, so the can can come back sooner than predicted
+                    s_end = np.minimum(f, 1.0 - f) * math.hypot(dx, dy)
+                    p = np.maximum(1.0 - np.abs(2.0 * f - 1.0), 0.6 * (s_end < BAND_END_ZONE))
+                    e = e + BAND_COST_MID * p * inside
                 extra = np.maximum(extra, e.astype(np.float32))
         self.cost = (self.base_cost + extra).ravel().tolist()
         return True
@@ -1176,6 +1190,18 @@ class Task2(Node):
         return self.lookup('map', 'base_footprint')
 
     def lookup(self, target, source, stamp=None):
+        """(x, y, yaw) of `source` in `target`. A map pose is the LATEST map -> odom from AMCL
+        combined with odometry at `stamp`: AMCL publishes map -> odom only about 1 to 2 times
+        a second on a loaded machine (Piazza @57), and a direct map lookup then returns a pose
+        up to seconds old. Odometry is never stale."""
+        if target == 'map' and source != 'odom':
+            mo, ob = self.tf_xyz('map', 'odom'), self.tf_xyz('odom', source, stamp)
+            if mo is not None and ob is not None:
+                c, s_ = math.cos(mo[2]), math.sin(mo[2])
+                return mo[0] + c * ob[0] - s_ * ob[1], mo[1] + s_ * ob[0] + c * ob[1], mo[2] + ob[2]
+        return self.tf_xyz(target, source, stamp)
+
+    def tf_xyz(self, target, source, stamp=None):
         try:
             when = Time.from_msg(stamp) if stamp is not None else Time()
             t = self.tf_buffer.lookup_transform(target, source, when, timeout=Duration(seconds=0.0))

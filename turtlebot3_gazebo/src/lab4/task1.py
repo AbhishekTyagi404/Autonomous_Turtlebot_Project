@@ -55,7 +55,7 @@ FRONT_HALF_ANGLE = math.radians(35)
 STUCK_TIME = 4.0         # s of commanded motion with no progress = stuck
 BLOCKED_TIME = 2.0       # s with the front blocked = give up on this path
 REPLAN_PERIOD = 6.0      # s, re-check the goal choice at most this often
-MAX_TIME = 280.0         # s (sim time); 10 min total for both worlds, so about half each
+MAX_TIME = 310.0         # s (sim time); 10 min for both worlds: the house ends by itself near 260 s
 DONE_CHECKS = 3          # consecutive "no frontier" results before declaring done
 SPIN_SPEED = 1.5         # rad/s for full turns (waffle max is 1.82)
 
@@ -70,6 +70,15 @@ def wrap_angle(a):
 
 def yaw_from_quat(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def grow(img, steps, through):
+    """Dilate `img` one cell at a time (4 neighbours), only into cells of `through`: a frontier
+    then never reaches across a wall into the room next door."""
+    k = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], np.uint8)
+    for _ in range(steps):
+        img = np.where(through, cv2.dilate(img, k), img)
+    return img
 
 
 def disc(r):
@@ -331,7 +340,7 @@ class Task1(Node):
         unk_near = cv2.dilate(unknown.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
         frontier = g.free & unk_near
         # join frontier pieces less than ~0.2 m apart, then drop clusters too small to matter
-        joined = cv2.dilate(frontier.astype(np.uint8), disc(2))
+        joined = grow(frontier.astype(np.uint8), 2, ~g.occ)
         n, labels = cv2.connectedComponents(joined, connectivity=8)
         sizes = np.bincount(labels[frontier], minlength=n)
         big = sizes >= MIN_FRONTIER
@@ -339,7 +348,9 @@ class Task1(Node):
 
         # candidate goals: reachable known-free cells within ~0.3 m of a big frontier cluster
         # (frontier cells themselves may lie in the inflation zone)
-        lab_img = cv2.dilate(labels.astype(np.float32), disc(3)).astype(np.int32)
+        # (grown around walls, not through them: a frontier seen through a thin wall gave a
+        # goal on the wrong side of it, then a long trip back round to the door)
+        lab_img = grow(labels.astype(np.float32), 3, ~g.occ).astype(np.int32)
         cand = reach & g.free & big[lab_img]
         rr, cc = np.nonzero(cand)
         if rr.size == 0:

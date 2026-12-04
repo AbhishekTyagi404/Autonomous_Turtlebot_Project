@@ -33,7 +33,10 @@ relative (`get_package_share_directory`).
 | Task 1 | `ros2 launch turtlebot3_gazebo mapper.launch.py` |
 | Task 2 | `ros2 launch turtlebot3_gazebo navigator.launch.py static_obstacles:=true`, then `pkill -f lib/turtlebot3_gazebo/static_obstacles` (see the note below), then in another terminal `python3 dynamic_obstacles.py` (course script, Piazza @55). Goals from RViz "2D Goal Pose" or `/move_base_simple/goal`. |
 | Task 2 bonus | `ros2 launch turtlebot3_gazebo navigator.launch.py static_obstacles:=true bonus:=true` |
-| Task 3 | `ros2 launch turtlebot3_gazebo navigator.launch.py spawn_objects:=true` (with moving cans: `pkill -f lib/turtlebot3_gazebo/static_obstacles_task3`, then `python3 dynamic_obstacles.py`) |
+| Task 3 | `ros2 launch turtlebot3_gazebo navigator.launch.py spawn_objects:=true` (static obstacles, as graded) |
+
+Course answer on Piazza (Dec 3): Task 2 is graded with moving obstacles only and Task 3
+with static obstacles.
 
 Note on moving can tests: `static_obstacles.py` (and `static_obstacles_task3.py`) put the
 cans back at fixed spots every 0.1 s for as long as they run. `dynamic_obstacles.py` moves
@@ -53,8 +56,10 @@ Saving the Task 1 map:
   with a LiDAR safety stop.
 * The next goal is picked while still driving. Scrap frontiers far away are skipped,
   and the current goal keeps a small bonus so the robot does not switch back and forth.
-* A 280 s cap per world keeps both worlds (house + unknown bonus world) inside the
-  10 minute total.
+* Frontier goal cells are grown only through cells that are not wall, so a frontier in
+  the next room never gives a goal on this side of the wall.
+* The house ends by itself (about 240 s). A 310 s cap per world keeps both worlds
+  (house and the unknown bonus world) inside the 10 minute total.
 
 ### Task 2: navigation with moving trash cans (`task2.py`)
 * AMCL pose, A* on our Task 1 map, path follower, a LiDAR layer for unmapped
@@ -83,37 +88,42 @@ Saving the Task 1 map:
   tilt check (stop, back off a low shelf, relocalize once level).
 
 ### Task 2 bonus: RRT* local replanner (`task2_bonus.py`)
-* When a static obstacle blocks the global A* path, RRT* plans from the robot to the
-  first free path point past the block (choose parent within
-  `r = min(1.5 sqrt(log n / n), 0.9 m)`, rewiring with cost passed down the subtree),
-  and the result is joined onto the rest of the A* path.
+* Built on task2.py (the same moving can handling). When an obstacle blocks the global
+  A* path, RRT* plans from the robot to the first free path point past the block
+  (choose parent within `r = min(1.5 sqrt(log n / n), 0.9 m)`, rewiring with cost
+  passed down the subtree), shortcut smoothing removes extra waypoints, and the result
+  is joined onto the rest of the A* path.
 * Time budget after the first solution, the tree on `/rrt_tree` and the local path on
   `/local_plan` for RViz.
 
 ### Task 3: search and localize (`task3.py`)
-* Greedy next best view tour over the known map, a spin at each viewpoint, replanned
-  when the LiDAR shows part of the planned view is hidden.
+* The map is known, so the robot picks viewpoints that together see the whole floor
+  (most new floor per second of driving and spinning), then visits them in shortest
+  route order (nearest neighbour, then 2 opt on real path lengths). Each part of the
+  house is finished before the next. A spin at each viewpoint; the tour is replanned
+  when the LiDAR shows part of a planned view is hidden (the cricket ball).
 * HSV detection with shape checks, pinhole bearing at the image time stamp, LiDAR
-  range along the bearing (circle fit) with the image size as a cross check.
-* One Kalman filter per colour; scan to map alignment corrects the camera pose before
-  each sighting. Results on `/red_pos`, `/green_pos`, `/blue_pos`.
+  range along the bearing (circle fit, the LiDAR object must sit on the camera ray)
+  with the image size as a cross check.
+* One Kalman filter per colour. The first LiDAR fix replaces an estimate made from the
+  camera alone. Scan to map alignment corrects the camera pose before each sighting.
+  Results on `/red_pos`, `/green_pos`, `/blue_pos`; at the end the robot stands still
+  and keeps publishing them.
+* Static cans are LiDAR obstacles that A* plans around (Task 3 is graded with static
+  obstacles only).
 * Separate threads for driving, LiDAR and camera.
-* Moving cans: the same code as Task 2 (learned lanes and circles, wait spots, timed
-  crossing). Viewpoints and closer look spots are never placed where a can passes.
 
-## Results so far (Gazebo, sim time)
+## Results (Gazebo, sim time, final files, Dec 3)
 
 | Task | Result |
 |---|---|
-| Task 1 | Whole house, 98.9 m^2, in 259 s, ending by itself |
-| Task 2 | Static cans: 55 to 70 s per goal. Course moving cans (Dec 1, RTF about 0.45): goals reached in 56.7 to 60.0 s (top right room) and 99.9 to 119.0 s (bottom left room), zero contacts |
-| Task 2 bonus | 20 of 20 RRT* replans in Gazebo, 0.20 to 0.37 s each, rewiring shortened 14 of 20 |
-| Task 3 | All 3 balls in 251.2 s without moving cans and 437.9 s with the course moving cans; errors 0.01 to 0.23 m (one run placed red on the cricket ball, under study) |
+| Task 1 | House: 98.0 m^2 in 233 s, ending by itself. Test world of our own (about 117 m^2, 8 rooms): 118.0 m^2 by 299 s |
+| Task 2 | Course moving cans: goals in 68.5 s and 101.2 s, zero contacts |
+| Task 2 bonus | Course moving cans: goals in 74.5 s and 119.0 s, zero contacts; 5 RRT* replans (394 to 582 nodes, 0.25 to 0.40 s), rewiring shortened 4 of 5 |
+| Task 3 | All three balls in 182.4 s: red 0.06 m, blue 0.02 m, green 0.13 m off (0.10 m of the green error is the course map, `BUG_LOG.txt` Note 37) |
 
-Offline closed loop tests (the task2 node, our map, ray cast LiDAR, contacts counted)
-are in `BUG_LOG.txt`, Changes 24 to 29 and Bug 28. At the course lane speeds for RTF 0.5 to 1.0 there
-were no contacts; at RTF 0.42 the door lane can not be passed without a touch on any
-path (the can's end sits in the 0.8 m doorway).
+Offline closed loop tests (our nodes, our map, ray cast LiDAR, contacts counted) are in
+`BUG_LOG.txt`.
 
 ## Credits
 * Ideas taken from my own drone SLAM project (Veg), rewritten in Python, no code
